@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-12
+
 ### Fixed
 
 - With the VAD, `Stream.is_endpoint` never became true after a short or quickly spoken word, whatever `endpoint_silence` was: the partial text stayed and the utterance did not end ([#2](https://github.com/atasoglu/seda/issues/2)). sherpa-onnx's Silero model kept its own 0.25 s onset (`min_speech_duration`), which came on top of sedalib's, so an utterance needed about 0.5 s of unbroken speech to start. Now the onset is sedalib's alone, and once the recognizer has heard words, a pause of `endpoint_silence` after their last change ends the utterance even if the VAD did not start one. It counts from when the text changed, not from where the word was spoken: the VAD can miss every window of such a word, so audio the recognizer has not decoded yet may still hold one. After such a word the endpoint therefore comes later than `endpoint_silence`, by the time the recognizer takes to output the text (about 1.4 s after the word in total with the default pause). Words cut from FLEURS dev that give text now all reach an endpoint (514 of 514 in the fast mode, 515 of 515 in balanced). Since short sounds now start an utterance too, a sound that is not a word (a cough, "hı") may give an endpoint whose final text is empty: skip empty texts, as `examples/streaming.py` does.
