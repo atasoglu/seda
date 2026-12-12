@@ -218,6 +218,7 @@ class _FinalPass:
         self._done = threading.Event()
         self._text = ""
         self._tokens = _Tokens()
+        self._cancelled = False
         threading.Thread(target=self._run, daemon=True).start()
 
     def accept(self, sample_rate: int, samples: Sequence[float]) -> None:
@@ -225,6 +226,12 @@ class _FinalPass:
 
     def finish(self) -> None:
         """No more audio: decode the rest. Safe to call more than once."""
+        self._queue.put(None)
+
+    def cancel(self) -> None:
+        """Nobody will read the result: let the thread end without decoding the rest. A decode that
+        starts while the interpreter shuts down (a stream dropped at exit) aborts the process."""
+        self._cancelled = True
         self._queue.put(None)
 
     def result(self) -> str:
@@ -239,12 +246,12 @@ class _FinalPass:
     def _run(self) -> None:
         stream = self._recognizer.create_stream()  # used by this thread only
         sample_rate, seconds = SAMPLE_RATE, 0.0
-        while (item := self._queue.get()) is not None:
+        while (item := self._queue.get()) is not None and not self._cancelled:
             sample_rate, samples = item
             seconds += len(samples) / sample_rate
             stream.accept_waveform(sample_rate, samples)
             _decode(self._recognizer, stream)
-        if seconds:
+        if seconds and not self._cancelled:
             end = math.ceil((seconds + _FINAL_MARGIN_SECONDS) / _FINAL_CHUNK_SECONDS)
             pad = end * _FINAL_CHUNK_SECONDS - seconds + _FINAL_MARGIN_SECONDS
             stream.accept_waveform(
@@ -338,7 +345,7 @@ class Stream:
         with self._lock:
             self._stream = self._recognizer.create_stream()
             if self._final:
-                self._final.finish()
+                self._final.cancel()
                 self._final = self._owner._final_pass()
             self._start = self._seconds
             if self._vad:
@@ -392,7 +399,7 @@ class Stream:
     def __del__(self):
         final = getattr(self, "_final", None)
         if final:  # let its thread end
-            final.finish()
+            final.cancel()
 
     def _heard(self, text: str = "") -> None:
         # The partial text, and the VAD window it changed at.

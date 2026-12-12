@@ -1,10 +1,12 @@
 """Tests that run a model; see conftest.py for SEDA_TEST_MODEL."""
 
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from conftest import SPEECH_TEXT, supports
+from conftest import DATA, SPEECH_TEXT, supports
 
 from sedalib import MODES, KeywordSpotter, Recognizer
 
@@ -233,3 +235,22 @@ def test_short_word_reaches_an_endpoint(model_dir, speech, mode):
         if stream.is_endpoint:
             found.append(stream.end_utterance())
     assert found and found[0]
+
+
+def test_dropping_a_stream_at_exit_does_not_crash(model_dir):
+    """A two-pass stream dropped right before the program ends, with audio of a new utterance queued
+    for the second pass, must not abort the process (its thread decoded while Python shut down)."""
+    recognizer(model_dir, "accurate")  # skips models without the second pass
+    code = f"""
+from sedalib import Recognizer, read_wav
+samples, rate = read_wav({str(DATA / "speech.wav")!r})
+stream = Recognizer({str(model_dir)!r}, mode="accurate").stream()
+stream.accept(samples, rate)
+stream.end_utterance()
+stream.accept([0.0] * rate * 2, rate)
+del stream
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
