@@ -215,3 +215,21 @@ def test_endpoint_silence_can_change_while_streaming(model_dir, speech):
 
     assert endpoints(0.2) == 2
     assert endpoints(1.0) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_short_word_reaches_an_endpoint(model_dir, speech, mode):
+    """A word too short for the VAD to start an utterance still ends at the pause after it (issue #2)."""
+    if not (model_dir / "vad/silero_vad.onnx").is_file():
+        pytest.skip("the model has no VAD")
+    rec = recognizer(model_dir, mode)
+    # "küçük": too short for the VAD alone, which never starts an utterance on it.
+    word = speech[0][int(1.86 * 16000) : int(2.36 * 16000)]
+    stream = rec.stream()
+    samples = [0.0] * 4800 + word + [0.0] * 16000 * 3
+    found = []
+    for i in range(0, len(samples), 512):
+        stream.accept(samples[i : i + 512])
+        if stream.is_endpoint:
+            found.append(stream.end_utterance())
+    assert found and found[0]
