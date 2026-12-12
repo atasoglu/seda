@@ -6,8 +6,8 @@ from collections.abc import Sequence
 import sherpa_onnx
 
 VAD_SAMPLE_RATE = 16000
-# About one window: the shortest hangover sherpa-onnx's Silero model takes.
-_MODEL_HANGOVER_SECONDS = 0.03
+# About one window: the shortest onset and hangover sherpa-onnx's Silero model takes.
+_MODEL_WINDOW_SECONDS = 0.03
 
 
 class EndOfSpeech:
@@ -30,9 +30,10 @@ class EndOfSpeech:
                 silero_vad=sherpa_onnx.SileroVadModelConfig(
                     model=model,
                     threshold=threshold,
-                    # sherpa-onnx's own hangover (default 0.5 s) would come on top of ``silence``,
-                    # which counts the pause here.
-                    min_silence_duration=_MODEL_HANGOVER_SECONDS,
+                    # sherpa-onnx's own onset (default 0.25 s) and hangover (0.5 s) would come on top
+                    # of ``min_speech`` and ``silence``, which count them here.
+                    min_speech_duration=_MODEL_WINDOW_SECONDS,
+                    min_silence_duration=_MODEL_WINDOW_SECONDS,
                 ),
                 sample_rate=VAD_SAMPLE_RATE,
                 num_threads=1,
@@ -57,7 +58,7 @@ class EndOfSpeech:
     def reset(self) -> None:
         self._model.reset()
         self._buffer = array("f")
-        self._speech = self._quiet = 0
+        self._speech = self._quiet = self.windows = 0
         self._active = False
         self.ended = False
         self._resample = _Resampler()
@@ -69,6 +70,7 @@ class EndOfSpeech:
         while len(self._buffer) - consumed >= w:
             window = self._buffer[consumed : consumed + w].tolist()
             consumed += w
+            self.windows += 1
             if self._model.is_speech(window):
                 self._speech, self._quiet = self._speech + 1, 0
                 self._active = self._active or self._speech >= self._need_speech
@@ -78,6 +80,16 @@ class EndOfSpeech:
                     self.ended = True
                     self._active = False
         del self._buffer[:consumed]
+
+    def paused(self, since: int) -> bool:
+        """True if the last ``silence`` seconds held no speech window and came after window ``since``.
+
+        For speech too short to start an utterance, which a recognizer may still have heard.
+        """
+        return (
+            self._quiet >= self._need_silence
+            and self.windows - since >= self._need_silence
+        )
 
 
 class _Resampler:

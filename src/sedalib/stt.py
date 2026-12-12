@@ -278,6 +278,7 @@ class Stream:
         # the start of the stream.
         self._seconds = 0.0
         self._start = 0.0
+        self._heard()
 
     def accept(self, samples: Sequence[float], sample_rate: int = SAMPLE_RATE) -> str:
         """Feed mono float32 samples in [-1, 1] and return the current partial text."""
@@ -290,7 +291,10 @@ class Stream:
                 self._vad.accept(samples, sample_rate)
             self._stream.accept_waveform(sample_rate, samples)
             _decode(self._recognizer, self._stream)
-            return self.text
+            text = self.text
+            if self._vad and text != self._text:
+                self._heard(text)
+            return text
 
     def finish(self) -> str:
         """Flush remaining audio and return the final text."""
@@ -322,6 +326,7 @@ class Stream:
             self._start = self._seconds
             if self._vad:
                 self._vad.reset()
+            self._heard()
             return utterance
 
     def end_utterance(self) -> str:
@@ -338,6 +343,7 @@ class Stream:
             self._start = self._seconds
             if self._vad:
                 self._vad.reset()
+            self._heard()
 
     @property
     def text(self) -> str:
@@ -365,7 +371,14 @@ class Stream:
         """True once the speaker paused for ``endpoint_silence`` seconds after speaking."""
         with self._lock:
             if self._vad:
-                return self._vad.ended
+                # Speech too short for the VAD to start an utterance (a quick word) still ends at a
+                # pause once the recognizer has heard words, counted from their last change: the
+                # VAD may miss words that are not decoded yet, and a new word changes the text.
+                return (
+                    self._vad.ended
+                    or bool(self._text)
+                    and self._vad.paused(self._changed)
+                )
             if not self._recognizer.is_endpoint(self._stream):
                 return False
             if self.text:
@@ -380,6 +393,11 @@ class Stream:
         final = getattr(self, "_final", None)
         if final:  # let its thread end
             final.finish()
+
+    def _heard(self, text: str = "") -> None:
+        # The partial text, and the VAD window it changed at.
+        self._text = text
+        self._changed = self._vad.windows if self._vad else 0
 
     def _flush(self) -> None:
         padding = array("f", bytes(4 * int(self._sample_rate * self._padding_seconds)))
