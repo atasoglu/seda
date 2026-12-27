@@ -78,11 +78,6 @@
     function tell() {
       if (document.body.dataset.view !== "check") return;
       document.body.classList.add("bare");
-      if (self !== top) {
-        document.getElementById("own-tab").href = location.origin + location.pathname;
-        document.body.dataset.view = "framed";
-        return;
-      }
       document.getElementById("reason").textContent = "Sayfa bu tarayıcıda başlatılamadı. Bilgisayarda, güncel Chrome ya da Edge ile açın.";
       document.body.dataset.view = "unsupported";
     }
