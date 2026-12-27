@@ -63,7 +63,7 @@ def test_spoken_turn(connection):
             "audio_end_ms": 50,
         }
     )
-    assert s.calls == [("heard", 1, 0.05)]
+    assert s.calls == [("heard", 1, {0: 0.05})]
 
 
 def test_a_short_stop_word_stops_the_client(connection):
@@ -93,7 +93,7 @@ def test_cancel_is_not_reported_as_speech(connection):
     "session",
     [
         {"tools": [{"type": "function", "name": "x"}]},
-        {"audio": {"output": {"voice": "marin"}}},
+        {"audio": {"output": {"speed": 1.5}}},
         {"audio": {"input": {"format": {"type": "audio/pcmu"}}}},
         {"temperature": 0.2},
     ],
@@ -105,6 +105,47 @@ def test_unsupported_settings_change_nothing(connection, session):
     )
     assert connection.sent[-1]["type"] == "error"
     assert connection.config is before
+
+
+def test_talker_and_answer_are_items_of_their_own(connection):
+    s = connection.session
+    s.emit("user", turn=1, text="Soru?", image=False)
+    second = np.zeros(48000, np.float32)
+    for part, source in enumerate(["talker", "reasoner", "reasoner"]):
+        s.emit(
+            "say", turn=1, part=part, text="Söz.", kind="", source=source, times={}
+        )
+        s.emit("audio", turn=1, part=part, samples=second)
+    s.emit("done", turn=1, times={})
+    done = connection.sent[-1]["response"]
+    assert [i["seda_role"] for i in done["output"]] == ["talker", "reasoner"]
+    assert done["output"][1]["content"][0]["transcript"] == "Söz. Söz."
+    connection.handle(
+        {
+            "type": "conversation.item.truncate",
+            "item_id": done["output"][1]["id"],
+            "content_index": 0,
+            "audio_end_ms": 1500,
+        }
+    )
+    assert s.calls == [("heard", 1, {0: 1.0, 1: 1.5, 2: 0.5})]
+
+
+def test_thoughts_only_on_request(connection):
+    s = connection.session
+    for ask in (False, True):
+        if ask:
+            connection.handle(
+                {"type": "session.update", "session": {"seda": {"reasoning": True}}}
+            )
+        s.emit("user", turn=1, text="Soru?", image=False)
+        s.emit("thought", turn=1, text="Bir", end=False)
+        s.emit("thought", turn=1, text="Bir iki", end=True)
+        s.emit("done", turn=1, times={})
+        thoughts = [e for e in connection.sent if "reasoning" in e["type"]]
+        assert [e.get("delta") for e in thoughts] == (
+            ["Bir", " iki", None] if ask else []
+        )
 
 
 def test_only_the_heard_part_stays_in_history():

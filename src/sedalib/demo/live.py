@@ -4,6 +4,7 @@
 
 ``SEDA_LIVE_NATIVE`` is the folder of the engine libraries; ``SEDA_LIVE_MODEL`` a local model folder (default: the Hub).
 The microphone is sent to this server and is not stored. OpenAI's libraries can connect to ``/v1/realtime``.
+``SEDA_LIVE_OPENAI_JS``, the folder of the npm package ``openai``, adds ``/openai``: the same page on OpenAI's library.
 """
 
 import asyncio
@@ -11,10 +12,11 @@ import base64
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from gradio import Server
 
@@ -22,6 +24,18 @@ from sedalib.live.realtime import RealtimeConnection
 from sedalib.live.session import LiveAssistant, LiveSession
 
 PAGE = Path(__file__).parent / "live_page"
+# With OpenAI's JavaScript library the same page talks to /v1/realtime instead of /live
+OPENAI_PAGE = """<script type="importmap">
+{"imports": {"/ui/remote.js": "/ui/openai.js", "openai": "/openai-sdk/index.mjs",
+ "openai/realtime/websocket": "/openai-sdk/realtime/websocket.mjs"}}
+</script>
+"""
+
+
+def foreign(socket: WebSocket) -> bool:
+    """A page of another site tries to use this server through the visitor's browser."""
+    origin = socket.headers.get("origin")
+    return bool(origin) and urlsplit(origin).netloc != socket.headers.get("host")
 
 
 def build(assistant: LiveAssistant) -> Server:
@@ -32,6 +46,20 @@ def build(assistant: LiveAssistant) -> Server:
     def page():
         return FileResponse(PAGE / "index.html")
 
+    sdk = os.environ.get("SEDA_LIVE_OPENAI_JS")
+    if sdk:
+        server.mount("/openai-sdk", StaticFiles(directory=sdk))
+
+        @server.get("/openai")
+        def openai_page():
+            html = (PAGE / "index.html").read_text(encoding="utf-8")
+            note = "Bu sayfa sunucuya OpenAI SDK ile bağlanır. Sesiniz kaydedilmez."
+            old = "Sesiniz işlenmek için sunucuya gider, kaydedilmez."
+            html = html.replace(f"<strong>{old}</strong>", f"<strong>{note}</strong>")
+            return HTMLResponse(
+                html.replace("<meta charset", OPENAI_PAGE + "<meta charset", 1)
+            )
+
     @server.api(name="reply")
     def reply(text: str) -> str:
         """Answer one question by text, without history."""
@@ -41,6 +69,8 @@ def build(assistant: LiveAssistant) -> Server:
 
     @server.websocket("/live")
     async def live(socket: WebSocket):
+        if foreign(socket):
+            return await socket.close(1008)
         await socket.accept()
         loop, out = asyncio.get_running_loop(), asyncio.Queue()
 
@@ -107,6 +137,8 @@ def build(assistant: LiveAssistant) -> Server:
 
     @server.websocket("/v1/realtime")
     async def realtime(socket: WebSocket):
+        if foreign(socket):
+            return await socket.close(1008)
         await socket.accept(
             subprotocol="realtime"
             if "realtime" in socket.scope.get("subprotocols", [])

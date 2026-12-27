@@ -2,6 +2,9 @@
 
 Only a translation of events: turns, interruptions and answers come from the same session as everywhere else.
 What is not supported is answered with an ``error`` event and never ignored silently.
+
+Beyond the protocol: items of an answer carry ``seda_role`` (talker, stall, reasoner or chat), and with
+``"seda": {"reasoning": true}`` in ``session.update`` the thoughts come as ``seda.reasoning.delta`` and ``.done``.
 """
 
 import base64
@@ -101,8 +104,9 @@ class RealtimeConnection:
         self._speech: str | None = None  # item of the running utterance
         self._asked: str | None = None  # item that ask() is answering
         self._response: dict | None = None
-        self._turns: dict[str, int] = {}
+        self._items: dict[str, dict] = {}  # of answers: turn, and seconds of each part
         self._cancelling = False
+        self._image: str | None = None  # item of the last image
         self._event("session.created", session=self.config)
 
     def close(self) -> None:
@@ -155,7 +159,11 @@ class RealtimeConnection:
                 if key == "model" and value != MODEL:
                     raise Unsupported(f"The only model is '{MODEL}'.", here)
                 continue
-            if key == "instructions" and isinstance(value, str):
+            if key == "seda" and set(value or {}) <= {"reasoning"}:
+                old[key] = {"reasoning": bool((value or {}).get("reasoning"))}
+            elif key == "voice" and isinstance(value, str):
+                pass  # there is one voice; the answer shows its name
+            elif key == "instructions" and isinstance(value, str):
                 old[key] = value
             elif key == "output_modalities" and value in (["audio"], ["text"]):
                 old[key] = value
@@ -230,20 +238,36 @@ class RealtimeConnection:
 
     def _do_conversation_item_create(self, event):
         item = event["item"]
-        texts = [
-            c["text"]
-            for c in item.get("content") or []
-            if c.get("type") == "input_text"
-        ]
-        if (item.get("type"), item.get("role")) != ("message", "user") or len(
-            texts
-        ) != len(item.get("content") or [0]):
-            raise Unsupported("Only user messages with input_text.", "item")
-        item = {"id": item.get("id") or _id("item"), "text": " ".join(texts)}
-        text = " ".join(x for x in (self._waiting.get("text"), item["text"]) if x)
-        self._waiting = {"text": text, "item": item["id"]}
-        content = [{"type": "input_text", "text": item["text"]}]
-        self._add_item(self._message(item["id"], "user", content))
+        content, number = item.get("content") or [], item.get("id") or _id("item")
+        kinds = {c.get("type") for c in content}
+        if (item.get("type"), item.get("role")) != ("message", "user") or not (
+            kinds and kinds <= {"input_text", "input_image"}
+        ):
+            raise Unsupported(
+                "Only user messages with input_text or input_image.", "item"
+            )
+        images = [c["image_url"] for c in content if c["type"] == "input_image"]
+        if len(images) > 1:
+            raise Unsupported("One image at a time.", "item.content")
+        for url in images:  # shown with the next question, spoken or written
+            head, _, data = url.partition(";base64,")
+            if head not in ("data:image/jpeg", "data:image/png"):
+                raise Unsupported("Only JPEG or PNG as a data URL.", "item.content")
+            self.session.a.model.load_vision()
+            self.session.attach(base64.b64decode(data, validate=True))
+            self._image = number
+        texts = [c["text"] for c in content if c["type"] == "input_text"]
+        if texts:
+            texts = [self._waiting.get("text", ""), *texts]
+            self._waiting = {"text": " ".join(filter(None, texts)), "item": number}
+        self._add_item(self._message(number, "user", content))
+
+    def _do_conversation_item_delete(self, event):
+        if not self._image or event["item_id"] != self._image or not self.session.image:
+            raise Unsupported("Only an image that was not asked about yet.", "item_id")
+        self.session.attach(None)
+        self._image = None
+        self._event("conversation.item.deleted", item_id=event["item_id"])
 
     def _do_response_create(self, event):
         for key, value in (event.get("response") or {}).items():
@@ -278,9 +302,18 @@ class RealtimeConnection:
 
     def _do_conversation_item_truncate(self, event):
         item, ms = event["item_id"], event["audio_end_ms"]
-        if item not in self._turns or event["content_index"] != 0:
+        if item not in self._items or event["content_index"] != 0:
             raise Unsupported("Only an answer of this session.", "item_id")
-        self.session.heard(self._turns[item], ms / 1000)
+        turn, left, played = self._items[item]["turn"], ms / 1000, {}
+        for name, it in self._items.items():  # earlier items were heard, later ones not
+            if it["turn"] != turn:
+                continue
+            for part, seconds in it["parts"].items():
+                played[part] = left if name == item else seconds
+                left -= seconds if name == item else 0
+            if name == item:
+                break
+        self.session.heard(turn, played)
         self._event(
             "conversation.item.truncated",
             item_id=item,
@@ -353,9 +386,6 @@ class RealtimeConnection:
         else:
             self._stop_speech()
             item, self._speech = self._commit(self._speech), None
-            self._start_response()
-        self._response["turn"] = turn
-        self._turns[self._response["item"]] = turn
         if self.config["audio"]["input"]["transcription"]:
             self._event(
                 "conversation.item.input_audio_transcription.completed",
@@ -364,21 +394,42 @@ class RealtimeConnection:
                 transcript=text,
                 usage={"type": "duration", "seconds": 0},
             )
+        if not self._response:
+            self._start_response()
+        self._response["turn"] = turn
 
     def _on_say(self, turn, part, text, kind, source, times):
         r = self._mine(turn)
-        if r:
-            delta = f" {text}" if r["text"] else text
-            r["text"] += delta
-            name = "output_audio_transcript" if self.session.spoken else "output_text"
-            self._event(f"response.{name}.delta", delta=delta, **r["place"])
+        if not r:
+            return
+        role = "chat" if source == "small_talk" else source
+        if not r["place"] or r["role"] != role:
+            self._close_item("completed")
+            self._open_item(role)
+        self._items[r["place"]["item_id"]]["parts"][part] = 0.0
+        delta = f" {text}" if r["text"] else text
+        r["text"] += delta
+        name = "output_audio_transcript" if self.session.spoken else "output_text"
+        self._event(f"response.{name}.delta", delta=delta, **r["place"])
 
     def _on_audio(self, turn, part, samples):
         r = self._mine(turn)
         if r:
+            self._items[r["place"]["item_id"]]["parts"][part] += len(samples) / 48000
             x = np.clip(self._out(samples), -1, 1) * 32767
             raw = base64.b64encode(x.astype("<i2").tobytes()).decode()
             self._event("response.output_audio.delta", delta=raw, **r["place"])
+
+    def _on_thought(self, turn, text, end):
+        r = self._mine(turn)
+        if not r or not self.config.get("seda", {}).get("reasoning"):
+            return
+        if text.startswith(r["thought"]):
+            delta, r["thought"] = text[len(r["thought"]) :], text
+            if delta:
+                self._event("seda.reasoning.delta", response_id=r["id"], delta=delta)
+        if end:
+            self._event("seda.reasoning.done", response_id=r["id"], text=text)
 
     def _on_done(self, turn, times):
         if self._mine(turn):
@@ -433,20 +484,34 @@ class RealtimeConnection:
 
     def _start_response(self) -> None:
         self._out.reset()
-        item, response = _id("item"), _id("resp")
+        self._response = {
+            "id": _id("resp"),
+            "output": [],
+            "role": None,
+            "text": "",
+            "thought": "",
+            "place": None,  # of the item that is being said
+        }
+        self._event("response.created", response=self._response_object("in_progress"))
+
+    def _open_item(self, role: str) -> None:
+        """The Talker's sentence, a waiting sentence and the answer are items of their own in one response."""
+        r, item = self._response, _id("item")
+        index = len(r["output"])
         place = {
-            "response_id": response,
+            "response_id": r["id"],
             "item_id": item,
-            "output_index": 0,
+            "output_index": index,
             "content_index": 0,
         }
-        self._response = {"id": response, "item": item, "text": "", "place": place}
-        self._event("response.created", response=self._response_object("in_progress"))
+        r.update(role=role, text="", place=place)
+        self._items[item] = {"turn": r["turn"], "parts": {}}
         message = self._message(item, "assistant", [], "in_progress")
+        message["seda_role"] = role
         self._event(
             "response.output_item.added",
-            response_id=response,
-            output_index=0,
+            response_id=r["id"],
+            output_index=index,
             item=message,
         )
         self._event(
@@ -459,9 +524,9 @@ class RealtimeConnection:
             return {"type": "audio", "transcript": text}
         return {"type": "text", "text": text}
 
-    def _finish(self, status: str, reason: str | None = None) -> None:
+    def _close_item(self, state: str) -> None:
         r = self._response
-        if not r:
+        if not r["place"]:
             return
         spoken, text, place = self.session.spoken, r["text"], r["place"]
         if spoken:
@@ -472,17 +537,28 @@ class RealtimeConnection:
         else:
             self._event("response.output_text.done", text=text, **place)
         self._event("response.content_part.done", part=self._part(text), **place)
-        kind = {"type": "output_audio", "transcript": text}
-        content = [kind if spoken else {"type": "output_text", "text": text}]
-        state = "completed" if status == "completed" else "incomplete"
-        item = self._message(r["item"], "assistant", content, state)
+        content = {"type": "output_audio", "transcript": text}
+        if not spoken:
+            content = {"type": "output_text", "text": text}
+        item = self._message(place["item_id"], "assistant", [content], state)
+        item["seda_role"] = r["role"]
         self._event(
-            "response.output_item.done", response_id=r["id"], output_index=0, item=item
+            "response.output_item.done",
+            response_id=r["id"],
+            output_index=place["output_index"],
+            item=item,
         )
         self._event(
             "conversation.item.done", previous_item_id=self._last_item, item=item
         )
-        self._last_item = r["item"]
-        done = self._response_object(status, reason, [item])
+        self._last_item, r["place"] = item["id"], None
+        r["output"].append(item)
+
+    def _finish(self, status: str, reason: str | None = None) -> None:
+        r = self._response
+        if not r:
+            return
+        self._close_item("completed" if status == "completed" else "incomplete")
+        done = self._response_object(status, reason, r["output"])
         self._response = None
         self._event("response.done", response=done)

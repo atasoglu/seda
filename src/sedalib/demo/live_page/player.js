@@ -1,11 +1,11 @@
 // Plays the parts of one turn back to back and knows how much of each was heard.
 export class Playback {
-  constructor(context, destination = context.destination) { this.context = context; this.gain = context.createGain(); this.gain.connect(destination); this.sources = []; this.parts = new Map(); this.end = 0; this.stoppedAt = null; }
+  constructor(context, destination = context.destination, rate = 48000) { this.context = context; this.rate = rate; this.gain = context.createGain(); this.gain.connect(destination); this.sources = []; this.parts = new Map(); this.end = 0; this.stoppedAt = null; }
   get now() { return this.context.currentTime - (this.context.outputLatency || 0); }
   get playing() { return this.stoppedAt === null && this.context.currentTime < this.end; }
   // Returns the time (performance.now) at which this block is heard
   push(part, samples) {
-    const c = this.context, b = c.createBuffer(1, samples.length, 48000); b.copyToChannel(samples, 0); const s = c.createBufferSource(); s.buffer = b; s.connect(this.gain);
+    const c = this.context, b = c.createBuffer(1, samples.length, this.rate); b.copyToChannel(samples, 0); const s = c.createBufferSource(); s.buffer = b; s.connect(this.gain);
     const at = Math.max(c.currentTime + 0.005, this.end); s.start(at); this.end = at + b.duration; this.sources.push(s);
     const p = this.parts.get(part) ?? { start: at }; p.end = this.end; this.parts.set(part, p);
     return performance.now() + (at - c.currentTime + (c.outputLatency || 0)) * 1000;

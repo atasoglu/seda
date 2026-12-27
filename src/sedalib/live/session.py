@@ -137,6 +137,7 @@ class LiveSession:
                     left -= p["samples"] / Voice.SAMPLE_RATE
             t.played = parts
             t.reported.set()
+            t.sound_until = min(t.sound_until, time.perf_counter())  # it has stopped
 
     def attach(self, image: bytes | None) -> None:
         """Show a JPEG or PNG with the next question; ``None`` takes it back. Returns when it has been read."""
@@ -553,7 +554,7 @@ class Turn:
         """The words of the answer that were played, by the player's report or else by the server's clock."""
         if not self.s.spoken:
             return " ".join(p["text"] for p in self.parts if p["kind"] == "answer")
-        if self.cut_at and self.cut_at < self.sound_until:
+        if self.cut_at and self.cut_at < self.sound_until and not self.played:
             self.reported.wait(max(0.0, self.cut_at + _REPORT - time.perf_counter()))
         out, now = [], self.cut_at or time.perf_counter()
         for p in self.parts:
