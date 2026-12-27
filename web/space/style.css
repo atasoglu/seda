@@ -68,6 +68,7 @@ button { min-height: 2.75rem; border: 0; border-radius: 99rem; padding: 0 1.1rem
 button:active { transform: scale(.92); transition-duration: .25s, .25s, .12s; }
 .main { background: linear-gradient(175deg, light-dark(#077b78, #7cf0e2), light-dark(#055c5e, #2bbdb3)); color: var(--on-accent); box-shadow: 0 1px 0 rgb(255 255 255 / .35) inset, 0 .9rem 2rem -.6rem light-dark(rgb(5 110 108 / .75), rgb(45 205 192 / .55)); font-weight: 600; padding: 0 1.9rem; min-height: 3.25rem; }
 .main { font: 700 1.125rem/1 var(--title); }
+.bare main > section { padding-block: 2rem; justify-content: center; align-content: center; }   /* no sphere above: in the middle */
 #checking { position: fixed; inset: 45% 1.5rem auto; text-align: center; color: var(--soft); opacity: 0; animation: checking .5s 1.2s forwards; } body:not([data-view=check]) #checking { display: none; } @keyframes checking { to { opacity: 1; } }
 .noscript { position: fixed; inset: 40% 1.5rem auto; text-align: center; }
 a.main { display: inline-flex; align-items: center; border-radius: 99rem; text-decoration: none; }
