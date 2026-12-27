@@ -251,7 +251,7 @@ API void * ema_yukle(const char * yol, int cuda, int duz, int is_parcacigi) {
     if (cuda) { auto * dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU); E->be = dev ? ggml_backend_dev_init(dev, nullptr) : nullptr; }
     else { E->be = ggml_backend_cpu_init(); if (E->be) ggml_backend_cpu_set_n_threads(E->be, is_parcacigi); }
     if (!E->be) return nullptr;
-    ggml_context * mt = nullptr; gguf_context * gf = gguf_init_from_file(yol, {true, &mt}); FILE * f = fopen(yol, "rb");
+    ggml_context * mt = nullptr; gguf_context * gf = gguf_init_from_file(yol, {true, &mt}); FILE * f = ggml_fopen(yol, "rb");
     if (!gf || !f) return nullptr;
     const int64_t n = gguf_get_n_tensors(gf); E->cw = ggml_init({ggml_tensor_overhead() * (size_t) (n + 1), nullptr, true});
     auto oku = [&](int64_t i, void * p, size_t b) { _fseeki64(f, (long long) (gguf_get_data_offset(gf) + gguf_get_tensor_offset(gf, i)), SEEK_SET); return fread(p, 1, b, f) == b; };

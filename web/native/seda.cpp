@@ -319,7 +319,7 @@ struct Akis {
 
 API void * seda_yukle(const char * yol, int is_parcacigi) {
     auto S = std::make_unique<Seda>(); S->be = ggml_backend_cpu_init(); ggml_backend_cpu_set_n_threads(S->be, is_parcacigi);
-    ggml_context * mt = nullptr; gguf_context * f = gguf_init_from_file(yol, {true, &mt}); FILE * d = fopen(yol, "rb"); if (!f || !d) return nullptr;
+    ggml_context * mt = nullptr; gguf_context * f = gguf_init_from_file(yol, {true, &mt}); FILE * d = ggml_fopen(yol, "rb"); if (!f || !d) return nullptr;
     auto dizi = [&](const char * a) { const int64_t k = gguf_find_key(f, a); const int32_t * p = (const int32_t *) gguf_get_arr_data(f, k); return std::vector<int>(p, p + gguf_get_arr_n(f, k)); }; auto say = [&](const char * a) { return (int) gguf_get_val_u32(f, gguf_find_key(f, a)); };
     S->nl = dizi("seda.n_layers"); S->ds = dizi("seda.downsample"); S->H = dizi("seda.n_heads"); S->D = dizi("seda.dims"); S->qd = dizi("seda.qd"); S->vd = dizi("seda.vd"); S->pd = dizi("seda.pd"); S->K = dizi("seda.kernel");
     S->pos = say("seda.pos_dim"); S->dd = say("seda.decoder_dim"); S->J = say("seda.joiner_dim"); S->cs = say("seda.context_size"); S->V = say("seda.vocab_size"); S->unk = say("seda.unk_id");
