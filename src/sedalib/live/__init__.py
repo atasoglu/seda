@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from ..hub import download
-from .engine import Engine, EngineError
+from .engine import Engine, EngineError, download_engine
 from .text import is_small_talk, split_sentences, tidy, words
 
 __all__ = ["DEFAULT_REPO_ID", "EngineError", "Event", "LiveModel"]
@@ -73,12 +73,12 @@ def _chat(history: Sequence[tuple], image=None, marker: str = "") -> str:
 class LiveModel:
     """Talker (adapter on), Reasoner (thinking) and Chat (small talk) on one set of weights.
 
-    ``native`` is the folder with the engine library and the ggml backends.
+    ``native`` is the folder with the engine libraries. Without it they are downloaded from the Hugging Face Hub.
     """
 
     marker = ""  # stands for an image in a prompt; empty until images can be read
 
-    def __init__(self, model_dir: str | Path, native: str | Path):
+    def __init__(self, model_dir: str | Path, native: str | Path | None = None):
         self._loading = threading.Lock()
         d = self.path = Path(model_dir)
         self.config = json.loads((d / "config.json").read_text(encoding="utf-8"))
@@ -86,7 +86,9 @@ class LiveModel:
             (d / "router" / "router.json").read_text(encoding="utf-8")
         )
         head = _read_safetensors(d / "router" / "router.safetensors")
-        self.engine = Engine(Path(native), d / _GEMMA, d / _ADAPTER)
+        self.engine = Engine(
+            Path(native or download_engine()), d / _GEMMA, d / _ADAPTER
+        )
         self._plain = self.engine.group(8192, 2)
         self._talker = self.engine.group(
             2048, 1, adapter=self.config["talker"]["adapter_scale"]
@@ -100,7 +102,7 @@ class LiveModel:
         cls,
         repo_id: str = DEFAULT_REPO_ID,
         *,
-        native: str | Path,
+        native: str | Path | None = None,
         revision: str | None = None,
     ) -> "LiveModel":
         return cls(download(repo_id, revision=revision, files=_FILES), native)

@@ -29,7 +29,9 @@ tts = [
     "normalizer-tr>=0.8 ; python_full_version >= '3.11'",
 ]
 live = [
-    "sedalib[tts]",
+    "sedalib[demo,tts]",
+    "nvidia-cublas-cu12>=12.8,<13 ; platform_machine == 'AMD64' or platform_machine == 'x86_64'",
+    "nvidia-cuda-runtime-cu12>=12.8,<13 ; platform_machine == 'AMD64' or platform_machine == 'x86_64'",
 ]
 format = [
     "onnxruntime>=1.20 ; python_full_version >= '3.11'",

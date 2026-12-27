@@ -2,7 +2,7 @@
 
     python -m sedalib.demo.live
 
-``SEDA_LIVE_NATIVE`` is the folder of the engine libraries; ``SEDA_LIVE_MODEL`` a local model folder (default: the Hub).
+``SEDA_LIVE_NATIVE`` and ``SEDA_LIVE_MODEL`` are local folders of the engine and the model (default: the Hub).
 The microphone is sent to this server and is not stored. OpenAI's libraries can connect to ``/v1/realtime``.
 ``SEDA_LIVE_OPENAI_JS``, the folder of the npm package ``openai``, adds ``/openai``: the same page on OpenAI's library.
 """
@@ -169,7 +169,7 @@ def build(assistant: LiveAssistant) -> Server:
 
 
 def main() -> None:
-    native = os.environ["SEDA_LIVE_NATIVE"]
+    native = os.environ.get("SEDA_LIVE_NATIVE")
     local = os.environ.get("SEDA_LIVE_MODEL")
     assistant = (
         LiveAssistant(local, native)

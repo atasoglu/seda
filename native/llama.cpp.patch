@@ -1,0 +1,254 @@
+diff --git a/include/llama.h b/include/llama.h
+index 181d840..5f0d9e4 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -726,6 +726,10 @@ extern "C" {
+             size_t n_adapters,
+             float * scales);
+ 
++    // Multiply the LoRA delta of every token by scale[seq_id] of its first sequence, so that sequences with and
++    // without the adapter can share one batch. Call it once, before the first decode. n >= n_seq_max.
++    LLAMA_API int32_t llama_set_lora_seq_scale(struct llama_context * ctx, const float * scale, size_t n);
++
+     // Apply a loaded control vector to a llama_context, or if data is NULL, clear
+     // the currently loaded vector.
+     // n_embd should be the size of a single layer's control, and data should point
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 9066e06..7a23f63 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1755,6 +1755,15 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+     return true;
+ }
+ 
++bool llama_context::set_lora_seq_scale(const float * scale, size_t n) {
++    if (n < cparams.n_seq_max) {
++        return false;
++    }
++    cparams.lora_seq_scale.assign(scale, scale + n);
++    sched_need_reserve = true;
++    return true;
++}
++
+ void llama_context::set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales) {
+     LLAMA_LOG_DEBUG("%s: adapters = %p\n", __func__, (void *) adapters);
+ 
+@@ -3039,7 +3048,8 @@ ggml_cgraph * llama_context::graph_reserve(
+ 
+     auto * res = gf_res_reserve.get();
+ 
+-    const auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++    auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++    gparams.lora_active = true; // reserve for the larger graph
+ 
+     res->reset();
+ 
+@@ -3075,7 +3085,7 @@ llm_graph_params llama_context::graph_params(
+                       const llama_ubatch & ubatch,
+             const llama_memory_context_i * mctx,
+                           llm_graph_type   gtype) const {
+-    return {
++    llm_graph_params res_params = {
+         /*.model       =*/ &model,
+         /*.hparams     =*/ model.hparams,
+         /*.cparams     =*/ cparams,
+@@ -3099,6 +3109,14 @@ llm_graph_params llama_context::graph_params(
+         /*.cb          =*/ graph_get_cb(),
+         /*.res         =*/ res,
+     };
++    if (!cparams.lora_seq_scale.empty() && ubatch.seq_id) {
++        bool active = false;
++        for (uint32_t i = 0; i < ubatch.n_tokens && !active; ++i) {
++            active = !ubatch.seq_id[i] || cparams.lora_seq_scale[ubatch.seq_id[i][0]] != 0.0f;
++        }
++        res_params.lora_active = active;
++    }
++    return res_params;
+ }
+ 
+ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
+@@ -4857,6 +4875,10 @@ int32_t llama_set_adapters_lora(
+     return 0;
+ }
+ 
++int32_t llama_set_lora_seq_scale(llama_context * ctx, const float * scale, size_t n) {
++    return ctx->set_lora_seq_scale(scale, n) ? 0 : -1;
++}
++
+ int32_t llama_set_adapter_cvec(
+         llama_context * ctx,
+           const float * data,
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 45eca45..a8ecbea 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -141,6 +141,8 @@ struct llama_context {
+ 
+     void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
+ 
++    bool set_lora_seq_scale(const float * scale, size_t n);
++
+     bool adapters_lora_are_same(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
+ 
+     bool set_adapter_cvec(
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 52c85bd..7e18eac 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -69,6 +69,9 @@ struct llama_cparams {
+     ggml_backend_sched_eval_callback cb_eval;
+     void * cb_eval_user_data;
+ 
++    // per-sequence LoRA scale: each token's LoRA delta is multiplied by the value of its (first) sequence
++    std::vector<float> lora_seq_scale; // empty: no mask
++
+     llama_context * ctx_other;
+ 
+     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 3cee72d..87282bd 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -398,6 +398,24 @@ bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
+     return res;
+ }
+ 
++void llm_graph_input_lora_scale::set_input(const llama_ubatch * ubatch) {
++    std::vector<float> data;
++    data.reserve(n_rows);
++    for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
++        if (!only_out || ubatch->output[i]) {
++            data.push_back(base*cparams.lora_seq_scale[ubatch->seq_id[i][0]]);
++        }
++    }
++    GGML_ASSERT(data.size() == n_rows);
++    if (scale->buffer) {
++        ggml_backend_tensor_set(scale, data.data(), 0, data.size()*sizeof(float));
++    }
++}
++
++bool llm_graph_input_lora_scale::can_reuse(const llm_graph_params & params) {
++    return n_rows == (only_out ? params.n_outputs : params.ubatch.n_tokens);
++}
++
+ void llm_graph_input_mean::set_input(const llama_ubatch * ubatch) {
+     if (cparams.embeddings   &&
+        (cparams.pooling_type == LLAMA_POOLING_TYPE_MEAN ||
+@@ -1600,7 +1618,8 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+     cb_func          (params.cb),
+     res              (params.res),
+     ctx0             (res->get_ctx()),
+-    gf               (res->get_gf()) {
++    gf               (res->get_gf()),
++    lora_active      (params.lora_active) {
+         res->set_params(params);
+     }
+ 
+@@ -1680,6 +1699,20 @@ ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tens
+     return rp.n_rot > 0 && rp.n_offs > 0 ? ggml_rope_set_offset(res, rp.n_offs) : res;
+ }
+ 
++ggml_tensor * llm_graph_context::build_lora_scale(int64_t n_rows, float base) const {
++    const bool only_out = n_rows != n_tokens;
++    GGML_ASSERT(!only_out || n_rows == n_outputs);
++    ggml_tensor *& cur = lora_scales[{only_out, base}];
++    if (!cur) {
++        auto inp = std::make_unique<llm_graph_input_lora_scale>(cparams, (uint32_t) n_rows, only_out, base);
++        cur = inp->scale = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_rows);
++        ggml_set_input(cur);
++        ggml_set_name(cur, only_out ? "lora_scale_out" : "lora_scale");
++        res->add_input(std::move(inp));
++    }
++    return cur;
++}
++
+ ggml_tensor * llm_graph_context::build_lora_mm(
+           ggml_tensor * w,
+           ggml_tensor * cur,
+@@ -1702,19 +1735,22 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+ 
+     for (const auto & lora : *loras) {
+         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
+-        if (lw == nullptr) {
++        if (lw == nullptr || !lora_active) {
+             continue;
+         }
+ 
+         const float adapter_scale = lora.second;
+         const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
+ 
+-        ggml_tensor * ab_cur = ggml_mul_mat(
+-                ctx0, lw->b,
+-                ggml_mul_mat(ctx0, lw->a, cur)
+-                );
++        ggml_tensor * a_cur = ggml_mul_mat(ctx0, lw->a, cur);
++        if (!cparams.lora_seq_scale.empty()) {
++            a_cur = ggml_mul(ctx0, a_cur, build_lora_scale(a_cur->ne[1], scale)); // the narrow side is the cheap place
++        }
++        ggml_tensor * ab_cur = ggml_mul_mat(ctx0, lw->b, a_cur);
+ 
+-        ab_cur = ggml_scale(ctx0, ab_cur, scale);
++        if (cparams.lora_seq_scale.empty()) {
++            ab_cur = ggml_scale(ctx0, ab_cur, scale);
++        }
+         res = ggml_add(ctx0, res, ab_cur);
+     }
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index d3b527d..41eddbc 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -268,6 +268,24 @@ public:
+     const uint32_t n_outputs;
+ };
+ 
++// per-row LoRA scale taken from the row's sequence, for all rows or only for the output rows
++class llm_graph_input_lora_scale : public llm_graph_input_i {
++public:
++    llm_graph_input_lora_scale(const llama_cparams & cparams, uint32_t n_rows, bool only_out, float base)
++        : cparams(cparams), n_rows(n_rows), only_out(only_out), base(base) {}
++
++    void set_input(const llama_ubatch * ubatch) override;
++
++    bool can_reuse(const llm_graph_params & params) override;
++
++    ggml_tensor * scale = nullptr; // F32 [1, n_rows]
++
++    const llama_cparams cparams;
++    const uint32_t n_rows;
++    const bool only_out;
++    const float base; // alpha/rank scale of the adapter, folded into the per-row scale
++};
++
+ class llm_graph_input_mean : public llm_graph_input_i {
+ public:
+     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}
+@@ -837,6 +855,9 @@ struct llm_graph_params {
+ 
+     llm_graph_result * res;
+ 
++    // false if a per-sequence LoRA scale is set and no token of the ubatch uses the adapter
++    bool lora_active = true;
++
+     // return true if the "other" params would result in a graph with the same topology as with the current params
+     //   having the same topology allows us to reuse the graph in some cases
+     bool allow_reuse(const llm_graph_params & other) const {
+@@ -914,6 +935,7 @@ struct llm_graph_params {
+             gtype == other.gtype &&
+             cvec  == other.cvec  &&
+             loras == other.loras &&
++            lora_active == other.lora_active &&
+             cross == other.cross;
+     }
+ };
+@@ -1101,6 +1123,10 @@ struct llm_graph_context {
+     ggml_context * ctx0 = nullptr;
+     ggml_cgraph  * gf   = nullptr;
+ 
++    const bool lora_active;
++    mutable std::map<std::pair<bool, float>, ggml_tensor *> lora_scales;
++    ggml_tensor * build_lora_scale(int64_t n_rows, float base) const;
++
+     llm_graph_context(const llm_graph_params & params);
+     virtual ~llm_graph_context() = default;
+ 

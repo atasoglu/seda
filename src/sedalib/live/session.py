@@ -14,6 +14,7 @@ from ..hub import download
 from . import _FILES, DEFAULT_REPO_ID, LiveModel
 from .audio import SpeechRecognizer, Voice, WrittenForm
 from .detector import FRAME, SpeechProbability, TurnDetector
+from .engine import download_engine
 from .text import (
     is_not_speech,
     is_stop,
@@ -44,8 +45,8 @@ _SOURCES = {"talker": "talker", "reasoner": "reasoner", "chat": "small_talk"}
 class LiveAssistant:
     """The models, loaded once and shared by all sessions."""
 
-    def __init__(self, model_dir: str | Path, native: str | Path):
-        d, native = Path(model_dir), Path(native)
+    def __init__(self, model_dir: str | Path, native: str | Path | None = None):
+        d, native = Path(model_dir), Path(native or download_engine())
         self.model = LiveModel(d, native)
         c = self.config = self.model.config
         self.recognizer = SpeechRecognizer(
@@ -71,7 +72,7 @@ class LiveAssistant:
         cls,
         repo_id: str = DEFAULT_REPO_ID,
         *,
-        native: str | Path,
+        native: str | Path | None = None,
         revision: str | None = None,
     ) -> "LiveAssistant":
         files = [*_FILES, "asr/*", "formatter/*", "tts/*", "vad/*"]
