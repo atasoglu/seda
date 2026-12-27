@@ -1,6 +1,7 @@
 ![seda](https://raw.githubusercontent.com/atasoglu/seda/main/assets/banner.jpeg)
 
 [![PyPI](https://img.shields.io/pypi/v/sedalib)](https://pypi.org/project/sedalib/)
+[![CI](https://img.shields.io/github/actions/workflow/status/atasoglu/seda/lint.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/atasoglu/seda/actions/workflows/lint.yml)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/github/license/atasoglu/seda)](LICENSE)
 [![ONNX](https://img.shields.io/badge/runtime-ONNX-005CED?logo=onnx&logoColor=white)](https://github.com/k2-fsa/sherpa-onnx)
@@ -42,6 +43,13 @@ Accuracy on different kinds of audio is on the model cards. seda-v0.2-tiny is di
 seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in a whisper (4). It starts speaking 80–150 ms after it gets the text and runs about 4.5× faster than real time on one CPU thread. See [Speech synthesis](#speech-synthesis) and the [model card](https://huggingface.co/atasoglu/seda-tts-v0.1) for samples.
 
 ## New: seda-live-v1
+
+[![Demo](https://img.shields.io/badge/demo-Hugging%20Face%20Space-FFD21E?logo=huggingface)](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)
+[![Model](https://img.shields.io/badge/model-seda--live--v1-FFD21E?logo=huggingface)](https://huggingface.co/atasoglu/seda-live-v1)
+[![Browser](https://img.shields.io/badge/browser-WebGPU-005A9C?logo=webgpu&logoColor=white)](https://github.com/atasoglu/seda/tree/main/web)
+[![Base model](https://img.shields.io/badge/base-Gemma%204%20E2B-4285F4?logo=google&logoColor=white)](https://huggingface.co/google/gemma-4-E2B-it)
+[![Engine](https://img.shields.io/badge/engine-llama.cpp%20%28patched%29-555555)](https://github.com/ggml-org/llama.cpp)
+[![API](https://img.shields.io/badge/API-OpenAI%20Realtime%20%28subset%29-0A7E5C)](https://github.com/atasoglu/seda#in-python)
 
 **A Turkish speech-to-speech model that thinks while it speaks.** You talk, and it usually starts to answer in under a second. While it is already talking, it works out the full answer.
 
