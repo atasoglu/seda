@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-27
+
+### Changed
+
+- `Recognizer.from_pretrained` also requests the model's `config.json`, the file the Hugging Face Hub counts downloads by. Models without one load as before.
+
 ## [1.4.1] - 2026-12-12
 
 ### Fixed

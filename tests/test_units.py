@@ -224,3 +224,17 @@ def test_write_wav_roundtrip(tmp_path):
     samples, rate = read_wav(tmp_path / "a.wav")
     assert rate == 22050 and len(samples) == 4
     assert samples[1] == pytest.approx(0.5, abs=1e-3) and samples[3] < 1.0
+
+
+def test_from_pretrained_requests_config(monkeypatch):
+    """The Hub counts requests for config.json as downloads of the model."""
+    asked = []
+
+    def fake_download(repo_id, *, revision=None, files=None):
+        asked.extend(files)
+        raise RuntimeError("stop before loading")
+
+    monkeypatch.setattr(stt, "download", fake_download)
+    with pytest.raises(RuntimeError, match="stop before loading"):
+        stt.Recognizer.from_pretrained("atasoglu/x")
+    assert "config.json" in asked

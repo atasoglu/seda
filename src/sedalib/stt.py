@@ -60,6 +60,8 @@ _FRAME_SECONDS = 0.04
 # Optional: logistic regressions from word features to the probability that the word is right, fitted
 # per decoding setup on held-out speech. Models without it, or setups it lacks, give no confidence.
 _CALIBRATION_FILE = "calibration.json"
+# Not read here: the Hub counts requests for this file as downloads of the model.
+_CONFIG_FILE = "config.json"
 _FEATURE_VERSION = 1
 
 
@@ -542,7 +544,7 @@ class Recognizer:
         files = (
             _required_files(lm, tp, ch, punctuate)
             + ([] if vad is False else [_VAD_FILE])
-            + [_CALIBRATION_FILE]
+            + [_CALIBRATION_FILE, _CONFIG_FILE]
         )
         model_dir = download(repo_id, revision=revision, files=files)
         return cls(
