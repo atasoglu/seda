@@ -46,15 +46,15 @@ seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in
 
 **A Turkish speech-to-speech model that thinks while it speaks.** You talk, and it usually starts to answer in under a second. While it is already talking, it works out the full answer.
 
-[![Try it in your browser](https://img.shields.io/badge/Try_it_in_your_browser-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)
-[![Model on Hugging Face](https://img.shields.io/badge/Model-24292F?style=for-the-badge&logo=huggingface)](https://huggingface.co/atasoglu/seda-live-v1)
-[![Browser code](https://img.shields.io/badge/Browser_code-24292F?style=for-the-badge&logo=javascript)](https://github.com/atasoglu/seda/tree/main/web)
-[![Python code](https://img.shields.io/badge/Python_code-24292F?style=for-the-badge&logo=python)](https://github.com/atasoglu/seda/tree/main/src/sedalib/live)
+[![Try it in your browser](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/demo.svg)](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)
+[![Model on Hugging Face](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/model.svg)](https://huggingface.co/atasoglu/seda-live-v1)
+[![Browser code](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/browser-code.svg)](https://github.com/atasoglu/seda/tree/main/web)
+[![Python code](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/python-code.svg)](https://github.com/atasoglu/seda/tree/main/src/sedalib/live)
 
-[![Browser: WebGPU](https://img.shields.io/badge/browser-WebGPU-005A9C?logo=webgpu&logoColor=white)](https://www.w3.org/TR/webgpu/)
-[![Base model: Gemma 4 E2B](https://img.shields.io/badge/base-Gemma_4_E2B-4285F4?logo=google&logoColor=white)](https://huggingface.co/google/gemma-4-E2B-it)
-[![Engine: patched llama.cpp](https://img.shields.io/badge/engine-llama.cpp_%28patched%29-555555)](https://github.com/ggml-org/llama.cpp)
-[![API: subset of OpenAI Realtime](https://img.shields.io/badge/API-OpenAI_Realtime_%28subset%29-0A7E5C)](https://github.com/atasoglu/seda#in-python)
+[![Browser: WebGPU](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/webgpu.svg)](https://www.w3.org/TR/webgpu/)
+[![Base model: Gemma 4 E2B](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/gemma.svg)](https://huggingface.co/google/gemma-4-E2B-it)
+[![Engine: patched llama.cpp](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/llama-cpp.svg)](https://github.com/ggml-org/llama.cpp)
+[![API: subset of OpenAI Realtime](https://raw.githubusercontent.com/atasoglu/seda/main/assets/badges/openai-realtime.svg)](https://github.com/atasoglu/seda#in-python)
 
 - **One model, three roles.** A single 4-bit Gemma 4 E2B talks (Talker), thinks (Reasoner) and chats (Chat).
 - **Private.** Everything runs on your own device. Your voice never leaves it.
