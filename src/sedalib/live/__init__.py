@@ -21,6 +21,12 @@ __all__ = ["DEFAULT_REPO_ID", "EngineError", "Event", "LiveModel"]
 DEFAULT_REPO_ID = "atasoglu/seda-live-v1"
 _GEMMA = "gemma/gemma-4-e2b-it-Q4_K_M.gguf"
 _ADAPTER = "talker/talker-lora-f16.gguf"
+_VISION = "gemma/mmproj-gemma-4-e2b-it-vision-Q8_0.gguf"
+_IMAGE_TOKENS = 280
+_IMAGE_RULE = (
+    " Kullanıcı sana bir görüntü gösteriyor. Sorduğu şey görüntüde yoksa ya da okunmuyorsa"
+    " bunu açıkça söyle, uydurma."
+)
 _FILES = ["config.json", "router/*", _GEMMA, _ADAPTER]
 _END_OF_TURN = 106  # <turn|>
 _OPEN, _CLOSE = "<|channel>", "<channel|>"
@@ -55,8 +61,13 @@ def _turn(role: str, text: str, before: str = "") -> str:
     return f"<|turn>{role}\n{before}{text.strip()}<turn|>\n"
 
 
-def _chat(history: Sequence[tuple[str, str]]) -> str:
-    return "".join(_turn("user", u) + _turn("model", a) for u, a in history)
+def _chat(history: Sequence[tuple], image=None, marker: str = "") -> str:
+    """``image`` is the one that is shown: ``marker`` goes before the words it came with."""
+    return "".join(
+        _turn("user", t[0], marker if image and image in t[2:] else "")
+        + _turn("model", t[1])
+        for t in history
+    )
 
 
 class LiveModel:
@@ -65,8 +76,11 @@ class LiveModel:
     ``native`` is the folder with the engine library and the ggml backends.
     """
 
+    marker = ""  # stands for an image in a prompt; empty until images can be read
+
     def __init__(self, model_dir: str | Path, native: str | Path):
-        d = Path(model_dir)
+        self._loading = threading.Lock()
+        d = self.path = Path(model_dir)
         self.config = json.loads((d / "config.json").read_text(encoding="utf-8"))
         self.router = json.loads(
             (d / "router" / "router.json").read_text(encoding="utf-8")
@@ -91,6 +105,21 @@ class LiveModel:
     ) -> "LiveModel":
         return cls(download(repo_id, revision=revision, files=_FILES), native)
 
+    def load_vision(self) -> None:
+        """Let the Reasoner see images. Takes about 0.4 GB more of graphics memory."""
+        with self._loading:
+            if self.marker:
+                return
+            path = self.path / _VISION
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            self.marker = self.engine.load_vision(path, _IMAGE_TOKENS)
+
+    def read_image(self, image: tuple[int, bytes]) -> None:
+        """Encode an image ahead of the question about it. Raises when it cannot be opened."""
+        for _ in self.engine.generate(self._plain, self.marker, 1, image=image):
+            pass
+
     # --- prompts
     def _talker_prompt(self, history, text):
         c = self.config["talker"]
@@ -101,13 +130,15 @@ class LiveModel:
             + "<|turn>knowledge\n<sil><turn|>\n<|turn>model\n"
         )
 
-    def _reasoner_prompt(self, history, text, instructions=""):
+    def _reasoner_prompt(self, history, text, instructions="", image=None, now=False):
+        """``image``: the one to show, with these words if ``now``, else with an earlier turn."""
         c = self.config["reasoner"]
-        system = f"{c['system_prompt']}\n{instructions}"
+        rule = _IMAGE_RULE if image else ""
+        system = f"{c['system_prompt'].strip()}{rule}\n{instructions}"
         return (
             _turn("system", system, "<|think|>\n")
-            + _chat(history[-_REASONER_HISTORY:])
-            + _turn("user", text)
+            + _chat(history[-_REASONER_HISTORY:], None if now else image, self.marker)
+            + _turn("user", text, self.marker if now else "")
             + "<|turn>model\n"
             + c["forced_prefix"]
         )
@@ -132,13 +163,16 @@ class LiveModel:
     def reply(
         self,
         text: str,
-        history: Sequence[tuple[str, str]] = (),
+        history: Sequence[tuple] = (),
         *,
+        image: tuple[int, bytes] | None = None,
         instructions: str = "",
         seed: int = 0,
         stop: threading.Event | None = None,
     ) -> Iterator[Event]:
-        """Answer one utterance. ``history`` holds (user, assistant) pairs; ``instructions`` are added to the
+        """Answer one utterance. ``history`` holds (user, assistant) pairs, or triples with the
+        image shown at that turn. ``image`` is a new one, for the Reasoner only. Only the newest image is kept in
+        the prompt, and with one in the conversation the router is skipped. ``instructions`` are added to the
         Reasoner's system prompt only; set ``stop`` to end early.
 
         The Talker and the Reasoner start together, before the router has decided: for small talk both are dropped.
@@ -157,6 +191,8 @@ class LiveModel:
             yield self._done(now, steps, {})
             return
 
+        past = [t[2] for t in history[-_REASONER_HISTORY:] if len(t) > 2 and t[2]]
+        shown = image or (past[-1] if past else None)
         events: queue.Queue = queue.Queue()
         drop = threading.Event()  # small talk after all, or the caller left
         marks: dict[str, float] = {}
@@ -193,8 +229,10 @@ class LiveModel:
                 events.put(Event("talker", tidy(said), now()))
 
         def reasoner():
-            prompt = self._reasoner_prompt(history, text, instructions)
-            self._reason(prompt, seed, stopped, now, marks, events)
+            prompt = self._reasoner_prompt(
+                history, text, instructions, shown, bool(image)
+            )
+            self._reason(prompt, seed, shown, stopped, now, marks, events)
 
         threads = [
             threading.Thread(target=run, args=(w,), daemon=True)
@@ -261,13 +299,14 @@ class LiveModel:
         if rest.strip():
             yield Event("answer", tidy(rest), now(), {"by": "chat"})
 
-    def _reason(self, prompt, seed, stopped, now, marks, events) -> None:
+    def _reason(self, prompt, seed, image, stopped, now, marks, events) -> None:
         c = self.config["reasoner"]
         limit = c["max_thinking_tokens"]
         options = {
             "temperature": c["sampling"]["temperature"],
             "seed": seed,
             "stopped": stopped,
+            "image": image,
         }
         state = {"open": True, "raw": "", "thought": "", "n": 0, "rest": ""}
 
@@ -295,6 +334,9 @@ class LiveModel:
             )
 
         marks["reasoner_start"] = now()
+        if image:
+            events.put(Event("route", "think", now(), {"by": "image"}))
+            scores = None
         for t in self._text(
             self._plain, prompt, limit + 400, on_scores=scores, **options
         ):

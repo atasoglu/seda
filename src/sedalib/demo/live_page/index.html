@@ -24,6 +24,7 @@
   <section id="welcome" aria-labelledby="name">
     <h1 id="name">Seda Live v1</h1>
     <p class="lead">Konuşurken düşünen Türkçe model.<br><strong>Sesiniz işlenmek için sunucuya gider, kaydedilmez.</strong></p>
+    <label class="switch" for="vision"><input id="vision" type="checkbox" role="switch"><span>Görüntüleri de anlasın<small>Sunucudaki ekran kartında yaklaşık 400 MB yer tutar</small></span></label>
     <button id="start" class="main" type="button">İndir ve başla</button>
     <p id="size" class="note"></p>
   </section>
@@ -43,12 +44,15 @@
 <div id="dock">
   <div>
     <button id="stop" class="round" type="button" aria-label="Cevabı durdur" title="Cevabı durdur (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+    <button id="add-image" class="round" type="button" aria-label="Görüntü ekle" title="Görüntü ekle" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17 4.5-4 3 2.5L16 12l4 4"/></svg></button>
   </div>
   <p id="state" role="status"></p>
   <div><button id="mic" class="round" type="button" aria-pressed="false" aria-label="Mikrofonu aç" title="Mikrofonu aç"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg></button></div>
 </div>
 <footer>Yapay zeka hata yapabilir. Cevapları kontrol edin.</footer>
 
+<input id="file" type="file" accept="image/*" hidden>
+<div id="drop" aria-hidden="true"><p>Görüntüyü bırakın</p></div>
 <dialog id="settings" aria-labelledby="settings-title">
   <form method="dialog">
     <h2 id="settings-title">Ayarlar</h2>

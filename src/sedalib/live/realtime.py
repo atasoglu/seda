@@ -347,7 +347,7 @@ class RealtimeConnection:
         )
         self._finish("failed")
 
-    def _on_user(self, turn, text):
+    def _on_user(self, turn, text, image=False):
         if self._asked:
             item, self._asked = self._asked, None
         else:

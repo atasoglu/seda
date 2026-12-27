@@ -286,7 +286,8 @@ class Voice:
             out.append(ch if ch and all(c in self._number for c in ch) else " ")
         return re.sub(r"\s+", " ", "".join(out)).strip()
 
-    def _latents(self, piece: str, seed: int) -> np.ndarray:
+    def _latents(self, piece: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        """Latents, and the frame at which each word ends."""
         word, start = _word_of_letters(piece)
         ids = np.array([self._number[c] for c in piece], np.int32)
         hidden = np.empty((len(ids), 224), np.float32)
@@ -320,16 +321,43 @@ class Voice:
             noise.ctypes.data,
             out.ctypes.data,
         )
-        return out
+        return out, np.cumsum(np.bincount(of_frame))
+
+    def words_heard(self, text: str, word_ends: list[float], seconds: float) -> int:
+        """How many words of ``text`` had been heard after ``seconds``. ``word_ends`` comes from ``stream``.
+
+        A word counts once half of it was played: a recognizer then mostly still gets it.
+
+        A number is several spoken words, so the words of the text are counted in the form that is read.
+        """
+        ends = np.array([0.0, *word_ends])
+        middles = (ends[:-1] + ends[1:]) / 2
+        spoken = int(np.searchsorted(middles, seconds, side="right"))
+        written = text.split()
+        for n in range(len(written), 0, -1):
+            if len(self.letters(" ".join(written[:n])).split()) <= spoken:
+                return n
+        return 0
 
     def stream(
-        self, text: str, *, seed: int = 0, stopped: Callable[[], bool] = lambda: False
+        self,
+        text: str,
+        *,
+        seed: int = 0,
+        stopped: Callable[[], bool] = lambda: False,
+        word_ends: list[float] | None = None,
     ) -> Iterator[np.ndarray]:
+        """``word_ends`` is filled with the second at which each spoken word ends."""
+        begin = 0.0
         for k, (piece, pause) in enumerate(_pieces(self.letters(text))):
             if stopped():
                 return
-            latents = self._latents(piece, seed + k)
+            latents, ends = self._latents(piece, seed + k)
             total, s = len(latents), 0
+            second = self.SAMPLE_RATE / self._HOP
+            if word_ends is not None:
+                word_ends.extend((begin + ends / second).tolist())
+            begin += total / second + int(pause * self.SAMPLE_RATE) / self.SAMPLE_RATE
             while s < total and not stopped():
                 e = min(total, s + (self._FIRST if s == k == 0 else self._WINDOW))
                 a, b = max(0, s - self._CONTEXT), min(total, e + self._CONTEXT)

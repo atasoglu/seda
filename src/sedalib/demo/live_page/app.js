@@ -4,10 +4,10 @@ import { createOrb } from "./orb.js";
 // Browsers may refuse storage, for example in a frame: then the settings last as long as the page
 let kept = {}; const memo = (() => { try { localStorage.getItem("seda"); return localStorage; } catch { return { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }, removeItem: (k) => { delete kept[k]; } }; } })();
 const $ = (id) => document.getElementById(id), body = document.body, orb = createOrb($("orb"));
-const saved = { silence: 500, echo: true, microphone: "", ...JSON.parse(memo.getItem("seda") ?? "{}") }, save = () => memo.setItem("seda", JSON.stringify(saved));
+const saved = { silence: 500, echo: true, microphone: "", vision: false, ...JSON.parse(memo.getItem("seda") ?? "{}") }, save = () => memo.setItem("seda", JSON.stringify(saved));
 const el = (tag, cls = "", text = "") => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; }, gb = (n) => (n / 1e9).toFixed(1).replace(".", ","), show = (view) => { body.dataset.view = view; };
 export let seda = null;                                       // the running assistant
-let progress = null, turns = new Map(), partial = null, awake = null;
+let progress = null, turns = new Map(), partial = null, picture = null, awake = null;
 
 const STATE = { off: "Mikrofon kapalı", waiting: "Sizi dinliyorum", listening: "Dinliyorum", thinking: "Düşünüyorum", speaking: "Konuşuyorum" }, SOURCE = { talker: "Talker", stall: "Talker", reasoner: "Reasoner", small_talk: "Chat" };
 
@@ -19,12 +19,13 @@ async function firstPage() {
   $("start").textContent = seda && turns.size ? "Sohbete dön" : "Başla"; $("size").textContent = ""; show("welcome");
 }
 async function start() {
-  if (seda) { show("talk"); stayAwake(); return listen(); }
-  show("loading"); $("pause").hidden = true; $("loading-text").classList.remove("problem"); bar(1, "Bağlanıyor"); $("loading-text").textContent = "";
-  try { seda = await SedaLive.open({ onEvent, timing: { silence: saved.silence } }); }
+  if (seda && (seda.vision || !saved.vision)) { ready(); return listen(); }
+  show("loading"); $("pause").hidden = true; $("loading-text").classList.remove("problem"); bar(1, "Bağlanıyor"); $("loading-text").textContent = saved.vision ? "İlk seferde görüntü modeli de yükleniyor." : "";
+  try { if (seda) await seda.loadVision(); else seda = await SedaLive.open({ onEvent, vision: saved.vision, timing: { silence: saved.silence } }); }
   catch (e) { console.error(e); $("percent").textContent = ""; progress = null; $("loading-text").classList.add("problem"); $("loading-text").textContent = "Sunucuya bağlanılamadı."; $("pause").hidden = false; $("pause").textContent = "Yeniden dene"; return; }
-  progress = null; show("talk"); stayAwake(); await listen();
+  progress = null; ready(); await listen();
 }
+function ready() { $("add-image").hidden = !saved.vision; show("talk"); stayAwake(); }
 function bar(p, text) { progress = p; $("percent").textContent = text ?? `%${Math.floor(p * 100)}`; $("percent").setAttribute("aria-valuenow", Math.floor(p * 100)); }
 
 async function home() { seda.pause(); partial?.remove(); partial = null; micButton(); awake?.release().catch(() => {}); awake = null; await welcome(); $("start").focus({ preventScroll: true }); }
@@ -60,7 +61,7 @@ function onEvent(type, d) {
   if (type === "partial") { partial ??= add(el("p", "user partial")); partial.textContent = d.text; bottom(); return; }
   if (["not-speech", "discarded", "stopped"].includes(type)) { partial?.remove(); partial = null; }
   if (type === "user") {
-    const t = turn(d.turn), p = el("p", partial ? "user settled" : "user", d.text); t.box.prepend(p); partial?.remove(); partial = null;
+    const t = turn(d.turn), p = el("p", partial ? "user settled" : "user", d.text); if (d.image && picture) { p.prepend(picture.img); picture.box.remove(); picture = null; } t.box.prepend(p); partial?.remove(); partial = null;
   }
   if (type === "say") {
     const t = turn(d.turn), p = el("p", d.kind); if (t.source !== SOURCE[d.source]) p.append(el("small", "", (t.source = SOURCE[d.source]))); t.reply.append(p);
@@ -76,7 +77,7 @@ function onEvent(type, d) {
   if (type === "error") { console.error(d.message); micButton(); problem(d.lost ? "Sunucuyla bağlantı kesildi. Sayfayı yenileyin." : "Bir şeyler ters gitti. Yeniden sorabilirsiniz."); }
 }
 function newChat() {
-  seda.newChat(); turns = new Map(); partial = null; const old = [...$("log").children]; for (const e of old) e.classList.add("leave"); chatting(false);
+  seda.newChat(); turns = new Map(); partial = null; if (picture) URL.revokeObjectURL(picture.img.src); picture = null; const old = [...$("log").children]; for (const e of old) e.classList.add("leave"); chatting(false);
   setTimeout(() => { for (const e of old) e.remove(); }, 350);
 }
 
@@ -93,6 +94,15 @@ const summary = () => [["İlk ses, ortanca", median(results.map((r) => r.sound))
 const showNumbers = () => $("numbers").replaceChildren(...rows(summary()));
 const browser = () => navigator.userAgentData?.brands?.findLast((b) => !/Not.?A.?Brand/i.test(b.brand)), report = () => ["Seda Live ölçümleri (sunucu sürümü)", ...rows([["Tarayıcı", browser() ? `${browser().brand} ${browser().version}, ${navigator.userAgentData.platform}` : navigator.userAgent], ...summary()]).reduce((a, e, i) => (i % 2 ? (a[a.length - 1] += ": " + e.textContent) : a.push(e.textContent), a), []), "", "Cevaplar (ilk ses, asıl cevap, düşünme token'ı, token/sn):", ...results.map((r, i) => `${i + 1}. ${sec(r.sound)}, ${r.answerSound ? sec(r.answerSound) : "-"}, ${r.tokens ?? "-"}, ${r.speed ? Math.round(r.speed) : "-"}`)].join("\n");
 
+// --- images: they go to the server, only the Reasoner sees them
+async function addImage(file) {
+  if (!seda?.vision || !file || body.dataset.view !== "talk") return; if (!file.type.startsWith("image/")) return problem("Yalnız görüntü eklenebilir.");
+  removeImage(false); const box = el("div", "picture reading"), img = el("img"), x = el("button", "round"); img.src = URL.createObjectURL(file); img.alt = "Eklenen görüntü"; x.type = "button"; x.title = "Görüntüyü kaldır"; x.setAttribute("aria-label", x.title); x.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>'; x.onclick = () => removeImage();
+  const mine = (picture = { box, img }); box.append(img, x); add(box);
+  try { await seda.attachImage(file); } catch (e) { console.error(e); if (picture === mine) removeImage(); problem("Bu görüntü açılamadı. JPEG ya da PNG deneyin."); } finally { box.classList.remove("reading"); }
+}
+function removeImage(tell = true) { if (!picture) return; URL.revokeObjectURL(picture.img.src); picture.box.remove(); picture = null; if (tell) seda.removeImage(); if (!$("log").children.length) chatting(false); }
+
 (function frame() {
   requestAnimationFrame(frame); if (!seda || body.dataset.view !== "talk") return orb.set(body.dataset.view === "loading" ? "loading" : "still", 0, progress);
   const s = seda.state; orb.set(s, seda.level); if (body.dataset.state !== s) body.dataset.state = s; if ($("state").textContent !== STATE[s]) { $("state").textContent = STATE[s]; $("state").classList.remove("new"); void $("state").offsetWidth; $("state").classList.add("new"); } $("stop").classList.toggle("on", s === "thinking" || s === "speaking");
@@ -103,6 +113,10 @@ const browser = () => navigator.userAgentData?.brands?.findLast((b) => !/Not.?A.
 $("start").onclick = start; $("pause").onclick = start; $("stop").onclick = () => seda.stopAnswer(); $("new-chat").onclick = newChat; $("home").onclick = home;
 $("mic").onclick = async () => { $("mic").disabled = true; if (seda.microphone) mute(); else await listen(); $("mic").disabled = false; };
 addEventListener("keydown", (e) => { if (e.key === "Escape" && seda && !$("settings").open) seda.stopAnswer(); });
+$("vision").checked = saved.vision; $("vision").onchange = (e) => { saved.vision = e.target.checked; save(); };
+$("add-image").onclick = () => $("file").click(); $("file").onchange = (e) => { addImage(e.target.files[0]); e.target.value = ""; };
+addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/")); if (f) addImage(f); });
+for (const type of ["dragover", "dragleave", "drop"]) addEventListener(type, (e) => { e.preventDefault(); body.classList.toggle("dropping", type === "dragover" && !!seda?.vision); if (type === "drop") addImage(e.dataTransfer.files[0]); });
 $("stats").ontoggle = () => { if ($("stats").open) showNumbers(); };
 $("copy").onclick = async (e) => { const b = e.target, ok = await navigator.clipboard.writeText(report()).then(() => true, () => false); b.textContent = ok ? "Kopyalandı" : "Kopyalanamadı"; setTimeout(() => { b.textContent = "Ölçümleri kopyala"; }, 1800); };
 $("open-settings").onclick = () => { showNumbers(); microphones().catch(() => {}); $("settings").showModal(); };

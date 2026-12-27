@@ -17,6 +17,8 @@ _LONG_P = C.POINTER(C.c_long)
 _FUNCTIONS = {
     "tg_yukle": (_P, [_S, _S]),
     "tg_lora": (_I, [_P, _S]),
+    "tg_ses": (_I, [_P, _S, _I, _I]),
+    "tg_isaret": (_S, [_P]),
     "tg_baglam": (_P, [_P, _I, _I, _I, _I, _F]),
     "tg_baslik": (_I, [_P, _I, _I, _P, _P, _I]),
     "tg_hazir": (_I, [_P, _I]),
@@ -64,6 +66,13 @@ class Engine:
         if not ok:
             raise EngineError(self._lib.tg_hata().decode())
 
+    def load_vision(self, path: Path, tokens: int, threads: int = 4) -> str:
+        """Load the image encoder, also while the engine runs. Returns the marker that stands for an image."""
+        self._check(
+            self._lib.tg_ses(self._model, str(path).encode(), threads, tokens) == 0
+        )
+        return self._lib.tg_isaret(self._model).decode()
+
     def group(
         self,
         context: int,
@@ -101,14 +110,23 @@ class Engine:
         seed: int = 0,
         stopped: Callable[[], bool] = lambda: False,
         on_scores: Callable[[list[float]], None] | None = None,
+        image: tuple[int, bytes] | None = None,
     ) -> Iterator[bytes]:
-        """Stream the pieces of the generated tokens. The request joins the running batch at once."""
+        """Stream the pieces of the generated tokens. The request joins the running batch at once.
+
+        ``image`` is a number of its own and a JPEG or PNG; it is encoded once for each number.
+        """
+        number, media = 0, np.zeros(0, np.float32)
+        if image:
+            number, raw = image
+            raw = np.uint32(len(raw)).tobytes() + raw + bytes(-len(raw) % 4)
+            media = np.frombuffer(raw, np.float32).copy()
         request = self._lib.tg_iste(
             group,
             prompt.encode(),
-            None,
-            0,
-            0,
+            media.ctypes.data if image else None,
+            len(media),
+            number,
             limit,
             temperature,
             seed,

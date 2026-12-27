@@ -7,6 +7,7 @@ The microphone is sent to this server and is not stored. OpenAI's libraries can 
 """
 
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,20 @@ def build(assistant: LiveAssistant) -> Server:
 
         session = await asyncio.to_thread(LiveSession, assistant, emit)
         sender = asyncio.create_task(send())
+
+        def see(d):
+            try:
+                if d["op"] == "vision":
+                    assistant.model.load_vision()
+                else:
+                    data = d.get("data")
+                    session.attach(data and base64.b64decode(data))
+                    if not data:
+                        return
+                emit(d["op"], ok=True)
+            except Exception as e:
+                emit(d["op"], ok=False, message=str(e))
+
         emit("ready")
         try:
             while True:
@@ -75,6 +90,12 @@ def build(assistant: LiveAssistant) -> Server:
                 d = json.loads(m["text"])
                 if d["op"] == "silence":
                     session.detector.silence = min(3000, max(200, int(d["ms"])))
+                elif d["op"] == "heard":
+                    parts = {int(k): float(v) for k, v in d["parts"].items()}
+                    session.heard(int(d["turn"]), parts)
+                elif d["op"] in ("vision", "image"):
+                    # not awaited: the microphone goes on meanwhile
+                    asyncio.create_task(asyncio.to_thread(see, d))
                 elif d["op"] in ("mute", "stop", "pause", "new"):
                     call = session.new_chat if d["op"] == "new" else None
                     await asyncio.to_thread(call or getattr(session, d["op"]))
