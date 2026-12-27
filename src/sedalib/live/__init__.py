@@ -203,7 +203,8 @@ class LiveModel:
         def run(work):
             try:
                 work()
-            except Exception as e:  # reaches the caller through the queue  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                # reaches the caller through the queue
                 events.put(e)
             finally:
                 events.put(None)

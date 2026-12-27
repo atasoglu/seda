@@ -260,7 +260,8 @@ class Voice:
             return self._normalizer.normalize(
                 text, ambiguity_policy="fallback"
             ).normalized_text
-        except Exception as e:  # keep the words rather than lose the sentence  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            # keep the words rather than lose the sentence
             words = text.split()
             if getattr(e, "code", None) != "limit_exceeded" or len(words) < 2:
                 return text
