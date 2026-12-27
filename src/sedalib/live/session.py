@@ -245,8 +245,9 @@ class LiveSession:
         def listen():
             s = self.a.recognizer.stream()
             s.feed(np.concatenate(frames))
+            text = s.finish()
             if (
-                is_stop(s.finish())
+                (is_stop(text) or is_unclear_interruption(text))
                 and turn
                 and turn is self.turn
                 and not turn.cancelled

@@ -149,13 +149,17 @@ _KNOWN = (
         "yedi dokuz otuz kırk elli yüz bin ay yıl gün su at ev iş aç kız durum sonsuz".split()
     )
 )
-_LIKE_STOP = re.compile(r"^.{1,3}$|sus|suz$|sız$|^dur|dur$|kes")
+_LIKE_STOP = re.compile(r"^.{1,3}$|sus|[st]uzu?$|sız$|^dur|dur$|kes")
 
 
 def is_unclear_interruption(text: str) -> bool:
     """One word that cut the assistant off and makes no sense: mostly a "sus" or "dur" that was misheard
-    ("mutsuz", "husus"). Other single words ("Ankara", "neden") are answered."""
+    ("mutsuz", "husus", "bu dur"). Other single words ("Ankara", "neden") are answered."""
     w = _plain(text)
+    if len(w) == 2 and w[0] == "bu":  # often heard before a short word
+        w = w[1:]
+        if w[0] in _STOP:
+            return True
     return len(w) == 1 and w[0] not in _KNOWN and bool(_LIKE_STOP.search(w[0]))
 
 

@@ -155,7 +155,7 @@ def test_only_a_spoken_question_can_be_continued(given, joined):
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("mutsuz", True), ("husus", True), ("ankara", False), ("neden", False), ("susuz tarım", False)],
+    [("mutsuz", True), ("husus", True), ("tuz", True), ("bu dur", True), ("bu neden", False), ("ankara", False), ("neden", False), ("susuz tarım", False)],
 )
 def test_unclear_interruption(text, expected):
     assert is_unclear_interruption(text) is expected
