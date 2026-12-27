@@ -1,6 +1,6 @@
 # Engine libraries of sedalib.live
 
-sedalib downloads these libraries for Windows and Linux (x86-64, glibc 2.35 or newer) by itself. This folder is for building them again.
+sedalib downloads these libraries for Windows and Linux (x86-64, glibc 2.27 or newer) by itself. This folder is for building them again.
 
 | Library | What it is | Source | License |
 | --- | --- | --- | --- |
@@ -14,7 +14,7 @@ llama.cpp also contains miniaudio (public domain or MIT-0) and stb_image (public
 
 ## Build
 
-You need CMake, Ninja, a C++17 compiler and, for the graphics card, the CUDA Toolkit 12.8.
+You need CMake, Ninja, a C++17 compiler (GCC 11 for the Linux libraries, on Ubuntu 18.04 so that they run on old systems) and, for the graphics card, the CUDA Toolkit 12.8.
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && git -C llama.cpp checkout b1b770d90d94cad9e9ea5b993bdbc383a522fb28

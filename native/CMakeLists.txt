@@ -13,6 +13,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 set(CMAKE_INSTALL_RPATH "$ORIGIN;$ORIGIN/..")
+if(UNIX AND NOT APPLE)  # so that a build with a new compiler runs on an old system
+  string(APPEND CMAKE_SHARED_LINKER_FLAGS " -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL")
+endif()
 set(SEDA_CPU avx2 CACHE STRING "avx2 or avx512 (with VNNI)")
 
 set(BUILD_SHARED_LIBS ON)

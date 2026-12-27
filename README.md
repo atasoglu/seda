@@ -64,7 +64,7 @@ seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in
 
 `sedalib.live` runs the same model on your own machine or server. Here the Talker and the Reasoner start at the same moment and share batches; in the browser the Reasoner starts slightly later.
 
-You need Windows or Linux (Ubuntu 22.04, Debian 12 or newer) on x86-64, Python 3.11 or newer, and an NVIDIA graphics card with a current driver. The engine is built for GeForce 10 series and newer; we tested it on an RTX 5070. With the default settings the model takes about 2.1 GB of graphics memory and 3.5 GB of RAM.
+You need Windows or Linux (Ubuntu 18.04 or newer, glibc 2.27) on x86-64, Python 3.11 or newer, and an NVIDIA graphics card with a current driver. The engine is built for GeForce 10 series and newer; we tested it on an RTX 5070. With the default settings the model takes about 2.1 GB of graphics memory and 3.5 GB of RAM.
 
 ```bash
 pip install "sedalib[live]"  # about 1.3 GB on disk, mostly NVIDIA's CUDA libraries
@@ -72,6 +72,14 @@ python -m sedalib.demo.live  # the same page as the browser version, on http://1
 ```
 
 The first start downloads the model (3.8 GB) and the engine, a [patched llama.cpp](https://github.com/atasoglu/seda/tree/main/native) with our speech engines. On Windows you also need the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most computers already have.
+
+Ubuntu 18.04 comes with an older Python, and one dependency has to be compiled there. [uv](https://docs.astral.sh/uv/) brings a newer Python:
+
+```bash
+sudo apt install build-essential ca-certificates
+uv venv --python 3.12 && uv pip install "sedalib[live]"
+uv run --no-project python -m sedalib.demo.live
+```
 
 From Python, with text:
 
