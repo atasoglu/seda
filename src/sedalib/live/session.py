@@ -14,7 +14,12 @@ from ..hub import download
 from . import _FILES, DEFAULT_REPO_ID, LiveModel
 from .audio import SpeechRecognizer, Voice, WrittenForm
 from .detector import FRAME, SpeechProbability, TurnDetector
-from .text import is_not_speech, is_stop, is_stop_remainder
+from .text import (
+    is_not_speech,
+    is_stop,
+    is_stop_remainder,
+    is_unclear_interruption,
+)
 
 _CONTINUE = 2.0  # seconds: cut off sooner than this, the user had only paused
 _REPORT = 0.3  # seconds to wait for the player's report after an interruption
@@ -291,7 +296,11 @@ class LiveSession:
             or time.perf_counter() - old.sound_until < 2
         )
         if recent and (
-            is_stop(turn.raw) or (self._interrupting and is_stop_remainder(turn.raw))
+            is_stop(turn.raw)
+            or (
+                self._interrupting
+                and (is_stop_remainder(turn.raw) or is_unclear_interruption(turn.raw))
+            )
         ):
             turn.cancel()
             self._quiet()

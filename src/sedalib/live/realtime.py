@@ -3,7 +3,7 @@
 Only a translation of events: turns, interruptions and answers come from the same session as everywhere else.
 What is not supported is answered with an ``error`` event and never ignored silently.
 
-Beyond the protocol: items of an answer carry ``seda_role`` (talker, stall, reasoner or chat), and with
+Beyond the protocol: items of an answer carry ``seda_role`` (talker, filler, reasoner or chat), and with
 ``"seda": {"reasoning": true}`` in ``session.update`` the thoughts come as ``seda.reasoning.delta`` and ``.done``.
 """
 
@@ -402,7 +402,7 @@ class RealtimeConnection:
         r = self._mine(turn)
         if not r:
             return
-        role = "chat" if source == "small_talk" else source
+        role = {"small_talk": "chat", "stall": "filler"}.get(source, source)
         if not r["place"] or r["role"] != role:
             self._close_item("completed")
             self._open_item(role)

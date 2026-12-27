@@ -9,7 +9,7 @@ const el = (tag, cls = "", text = "") => { const e = document.createElement(tag)
 export let seda = null;                                       // the running assistant
 let progress = null, turns = new Map(), partial = null, picture = null, awake = null;
 
-const STATE = { off: "Mikrofon kapalı", waiting: "Sizi dinliyorum", listening: "Dinliyorum", thinking: "Düşünüyorum", speaking: "Konuşuyorum" }, SOURCE = { talker: "Talker", stall: "Talker", reasoner: "Reasoner", small_talk: "Chat" };
+const STATE = { off: "Mikrofon kapalı", waiting: "Sizi dinliyorum", listening: "Dinliyorum", thinking: "Düşünüyorum", speaking: "Konuşuyorum" }, SOURCE = { talker: "Talker", stall: "Hazır cümle", reasoner: "Reasoner", small_talk: "Chat" };
 
 // --- welcome and loading
 const unsupported = (text) => { $("reason").textContent = text; show("unsupported"); }, late = (ms) => new Promise((_, no) => setTimeout(() => no(Error("no answer")), ms));

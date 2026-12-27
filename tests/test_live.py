@@ -9,7 +9,13 @@ import pytest
 from sedalib.live import LiveModel
 from sedalib.live.detector import TurnDetector
 from sedalib.live.session import LiveSession
-from sedalib.live.text import is_small_talk, is_stop, split_sentences, tidy
+from sedalib.live.text import (
+    is_small_talk,
+    is_stop,
+    is_unclear_interruption,
+    split_sentences,
+    tidy,
+)
 
 
 def test_sentences():
@@ -145,3 +151,11 @@ def test_only_a_spoken_question_can_be_continued(given, joined):
     session = SimpleNamespace(turn=turn, history=[], pending="")
     history, pending, _ = LiveSession.context(session)
     assert (pending, len(history)) == (("Soru?", 0) if joined else ("", 1))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("mutsuz", True), ("husus", True), ("ankara", False), ("neden", False), ("susuz tarım", False)],
+)
+def test_unclear_interruption(text, expected):
+    assert is_unclear_interruption(text) is expected

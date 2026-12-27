@@ -4,7 +4,7 @@ import OpenAI from "openai";
 import { OpenAIRealtimeWebSocket } from "openai/realtime/websocket";
 import { Playback } from "./player.js";
 
-const RATE = 24000, MODEL = "seda-live-v1", ROLE = { talker: ["filler", "talker"], stall: ["filler", "stall"], reasoner: ["answer", "reasoner"], chat: ["answer", "small_talk"] };
+const RATE = 24000, MODEL = "seda-live-v1", ROLE = { talker: ["filler", "talker"], filler: ["filler", "stall"], reasoner: ["answer", "reasoner"], chat: ["answer", "small_talk"] };
 const meter = (analyser) => { const x = new Float32Array(analyser.fftSize); return () => { analyser.getFloatTimeDomainData(x); return Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length); }; };
 const toBase64 = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
 const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));

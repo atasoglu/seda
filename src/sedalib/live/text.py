@@ -141,6 +141,24 @@ def is_stop_remainder(text: str) -> bool:
     return 0 < len(w) <= 3 and all(x in _STOP or x in _AROUND for x in w)
 
 
+_KNOWN = (
+    _SHORT
+    | set(words(" ".join(_COURTESY.values())))
+    | set(
+        "kaç kaçta kaça hangi hangisi nereye nereden nerden nerde nedir kimin kimi kime mi mı on iki üç beş altı "
+        "yedi dokuz otuz kırk elli yüz bin ay yıl gün su at ev iş aç kız durum sonsuz".split()
+    )
+)
+_LIKE_STOP = re.compile(r"^.{1,3}$|sus|suz$|sız$|^dur|dur$|kes")
+
+
+def is_unclear_interruption(text: str) -> bool:
+    """One word that cut the assistant off and makes no sense: mostly a "sus" or "dur" that was misheard
+    ("mutsuz", "husus"). Other single words ("Ankara", "neden") are answered."""
+    w = _plain(text)
+    return len(w) == 1 and w[0] not in _KNOWN and bool(_LIKE_STOP.search(w[0]))
+
+
 def is_not_speech(text: str, score: float) -> bool:
     """No words, or one unknown word that the voice detector was unsure about."""
     w = words(text)
