@@ -76,6 +76,18 @@ def test_a_short_stop_word_stops_the_client(connection):
     assert done["response"]["status"] == "cancelled"
 
 
+def test_cancel_is_not_reported_as_speech(connection):
+    s = connection.session
+    s.emit("listening")
+    s.emit("user", turn=1, text="Soru?")
+    s.__dict__["pause"] = lambda: s.emit("stopped", turn=1)
+    connection.handle({"type": "response.cancel"})
+    names = kinds(connection)
+    assert names.count("input_audio_buffer.speech_started") == 1
+    done = connection.sent[-1]["response"]
+    assert done["status_details"]["reason"] == "client_cancelled"
+
+
 @pytest.mark.parametrize(
     "session",
     [

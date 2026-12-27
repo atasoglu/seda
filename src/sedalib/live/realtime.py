@@ -102,6 +102,7 @@ class RealtimeConnection:
         self._asked: str | None = None  # item that ask() is answering
         self._response: dict | None = None
         self._turns: dict[str, int] = {}
+        self._cancelling = False
         self._event("session.created", session=self.config)
 
     def close(self) -> None:
@@ -269,7 +270,11 @@ class RealtimeConnection:
                 "There is no active response.", code="response_cancel_not_active"
             )
         self._finish("cancelled", "client_cancelled")
-        self.session.pause()
+        self._asked, self._cancelling = None, True
+        try:
+            self.session.pause()
+        finally:
+            self._cancelling = False
 
     def _do_conversation_item_truncate(self, event):
         item, ms = event["item_id"], event["audio_end_ms"]
@@ -328,6 +333,8 @@ class RealtimeConnection:
         self._finish("cancelled", "turn_detected")
 
     def _on_stopped(self, turn):
+        if self._cancelling:  # the client asked for it and knows
+            return
         if not self._speech:  # a short "dur": the client must stop playing
             self._on_listening()
         self._finish("cancelled", "turn_detected")
