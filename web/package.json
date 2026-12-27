@@ -1,0 +1,24 @@
+{
+  "name": "seda-live",
+  "version": "0.1.0",
+  "description": "Turkish speech-to-speech model that thinks while it speaks, in the browser",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.js",
+  "files": ["src", "build/audio.mjs", "build/audio.wasm", "vendor", "licenses", "THIRD_PARTY_NOTICES.md"],
+  "repository": { "type": "git", "url": "git+https://github.com/atasoglu/seda.git", "directory": "web" },
+  "keywords": ["turkish", "speech-to-speech", "webgpu", "wasm"],
+  "scripts": {
+    "build": "bash scripts/fetch.sh && bash scripts/build-audio.sh && bash scripts/build-wllama.sh",
+    "vendor": "node scripts/vendor.mjs",
+    "space": "node space/build.mjs",
+    "start": "node scripts/serve.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@wllama/wllama": "4.1.0",
+    "normalizer-tr": "0.11.1",
+    "onnxruntime-web": "1.22.0"
+  }
+}

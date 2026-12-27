@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<title>seda-live example</title>
+<button id="start">Başla</button>
+<p id="state"></p>
+<ul id="log"></ul>
+<script type="module">
+  import { ModelStore, SedaLive, missingOnThisDevice } from "../seda-live/src/index.js";
+  import { MODELS_URL } from "../config.js";
+
+  const $ = (id) => document.getElementById(id);
+  const write = (text) => { const li = document.createElement("li"); li.textContent = text; $("log").append(li); };
+  const store = new ModelStore({ base: MODELS_URL });
+
+  $("start").onclick = async () => {
+    $("start").disabled = true;
+    try {
+      const missing = await missingOnThisDevice(store);
+      if (missing) throw Error(`This browser lacks: ${missing}`);
+      await store.download({ onProgress: ({ have, total }) => { $("state").textContent = `${Math.floor((100 * have) / total)}%`; } });
+      $("state").textContent = "Yükleniyor";
+      const seda = await SedaLive.open({
+        store,
+        onEvent(type, detail) {
+          if (type === "user") write(`Siz: ${detail.text}`);
+          if (type === "say") write(`Seda: ${detail.text}`);
+          if (type === "error") write(detail.message);
+        },
+      });
+      await seda.listen();
+      setInterval(() => { $("state").textContent = seda.state; }, 100);
+    } catch (e) {
+      $("state").textContent = e.message;
+      $("start").disabled = false;
+    }
+  };
+</script>
+</html>

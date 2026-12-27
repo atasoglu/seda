@@ -1,0 +1,758 @@
+diff --git a/ggml/src/ggml-webgpu/ggml-webgpu.cpp b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+index 983c89d..78f1660 100644
+--- a/ggml/src/ggml-webgpu/ggml-webgpu.cpp
++++ b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include <webgpu/webgpu_cpp.h>
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cstdint>
+ #include <cstring>
+@@ -31,6 +32,7 @@
+ #include <string>
+ #include <utility>
+ #include <vector>
++#include <unordered_map>
+ 
+ #define ROUNDUP_POW2(x, pow2) (((x) + ((pow2) - 1)) & ~((pow2) - 1))
+ #define CEIL_DIV(M, N)        (((M) + (N) - 1) / (N))
+@@ -114,6 +116,9 @@ static void ggml_webgpu_create_buffer(wgpu::Device &    device,
+                                       wgpu::BufferUsage usage,
+                                       const char *      label);
+ 
++// Bumped whenever a buffer is created or freed; cached bind groups older than it are dropped.
++static std::atomic<uint64_t> ggml_webgpu_buffer_generation{ 0 };
++
+ // Slot-based parameter arena for compute graph encoding. Each encoded kernel
+ // gets a unique uniform-buffer slice within the current batch, and the slot
+ // cursor is reset immediately after that batch is submitted.
+@@ -145,6 +150,27 @@ struct webgpu_param_arena {
+ 
+     void reset() { next_slot = 0; }
+ 
++    std::vector<uint8_t> staging;
++    size_t               dirty_begin = SIZE_MAX;
++    size_t               dirty_end   = 0;
++
++    void stage(size_t offset, const void * data, size_t size) {
++        if (staging.size() < slot_stride * slot_count) {
++            staging.resize(slot_stride * slot_count);
++        }
++        std::memcpy(staging.data() + offset, data, size);
++        dirty_begin = std::min(dirty_begin, offset);
++        dirty_end   = std::max(dirty_end, offset + size);
++    }
++
++    void flush(wgpu::Queue & queue) {
++        if (dirty_end > dirty_begin) {
++            queue.WriteBuffer(buffer, dirty_begin, staging.data() + dirty_begin, dirty_end - dirty_begin);
++        }
++        dirty_begin = SIZE_MAX;
++        dirty_end   = 0;
++    }
++
+     void cleanup() {
+         if (buffer) {
+             buffer.Destroy();
+@@ -193,6 +219,10 @@ struct webgpu_global_context_struct {
+     uint32_t       command_submit_batch_size = WEBGPU_DEFAULT_COMMAND_SUBMIT_BATCH_SIZE;
+     uint32_t       max_inflight_batches      = UINT32_MAX;
+ 
++    // Submissions so far and how many are known complete; equal means the queue is idle.
++    std::atomic<uint64_t> submissions{ 0 };
++    std::atomic<uint64_t> completed_submissions{ 0 };
++
+     webgpu_capabilities  capabilities;
+     // Shared buffer to move data from device to host
+     wgpu::Buffer         get_tensor_staging_buf;
+@@ -266,8 +296,13 @@ struct webgpu_context_struct {
+     wgpu::Buffer             set_rows_host_error_buf;
+     wgpu::CommandEncoder     active_command_encoder;
+     wgpu::ComputePassEncoder active_compute_pass;
++    WGPUComputePipeline      pass_pipeline        = nullptr;
+     bool                     batch_compute_passes = true;
+ 
++    // Cleared when any buffer is created or freed.
++    std::unordered_map<std::string, wgpu::BindGroup> bind_group_cache;
++    uint64_t                                         bind_group_cache_generation = 0;
++
+ #ifdef GGML_WEBGPU_GPU_PROFILE
+     // Profiling: per-shader GPU time in ms
+     std::unordered_map<std::string, double> shader_gpu_time_ms;
+@@ -369,6 +404,7 @@ static void ggml_webgpu_create_buffer(wgpu::Device &    device,
+                                       size_t            size,
+                                       wgpu::BufferUsage usage,
+                                       const char *      label) {
++    ggml_webgpu_buffer_generation.fetch_add(1, std::memory_order_relaxed);
+     wgpu::BufferDescriptor buffer_desc;
+     buffer_desc.size             = size;
+     buffer_desc.usage            = usage;
+@@ -526,7 +562,17 @@ static uint32_t ggml_backend_webgpu_get_command_submit_batch_size() {
+     return WEBGPU_DEFAULT_COMMAND_SUBMIT_BATCH_SIZE;
+ }
+ 
++static void ggml_webgpu_mark_completed(webgpu_global_context & ctx, uint64_t submission) {
++    uint64_t seen = ctx->completed_submissions.load(std::memory_order_acquire);
++    while (seen < submission && !ctx->completed_submissions.compare_exchange_weak(seen, submission)) {
++    }
++}
++
+ static void ggml_backend_webgpu_wait_queue(webgpu_global_context & ctx) {
++    const uint64_t target = ctx->submissions.load(std::memory_order_acquire);
++    if (ctx->completed_submissions.load(std::memory_order_acquire) >= target) {
++        return;
++    }
+     wgpu::QueueWorkDoneStatus callback_status = wgpu::QueueWorkDoneStatus::Error;
+     std::string               callback_message;
+ 
+@@ -541,6 +587,7 @@ static void ggml_backend_webgpu_wait_queue(webgpu_global_context & ctx) {
+ 
+     ggml_backend_webgpu_check_wait_status(wait_status, callback_status, wgpu::QueueWorkDoneStatus::Success,
+                                           "Queue wait", "Queue work", callback_message.c_str());
++    ggml_webgpu_mark_completed(ctx, target);
+ }
+ 
+ static void ggml_backend_webgpu_map_buffer(webgpu_global_context & ctx,
+@@ -571,7 +618,11 @@ static void ggml_backend_webgpu_submit_commands(webgpu_context &          ctx,
+         num_inflight_batches = 0;
+     }
+ 
++    // Submission ids must follow queue order, see get_tensor.
++    std::lock_guard<std::recursive_mutex> lock(ctx->global_ctx->mutex);
++    ctx->param_arena.flush(ctx->global_ctx->queue);
+     ctx->global_ctx->queue.Submit(1, &commands);
++    ctx->global_ctx->submissions.fetch_add(1, std::memory_order_acq_rel);
+     num_inflight_batches++;
+ }
+ 
+@@ -584,6 +635,7 @@ static void ggml_backend_webgpu_debug(webgpu_global_context & ctx) {
+     encoder.CopyBufferToBuffer(ctx->debug_dev_buf, 0, ctx->debug_host_buf, 0, ctx->debug_host_buf.GetSize());
+     wgpu::CommandBuffer commands = encoder.Finish();
+     ctx->queue.Submit(1, &commands);
++    ctx->submissions.fetch_add(1, std::memory_order_acq_rel);
+     ggml_backend_webgpu_map_buffer(ctx, ctx->debug_host_buf, wgpu::MapMode::Read, 0, ctx->debug_host_buf.GetSize());
+     const float * debug_data = (const float *) ctx->debug_host_buf.GetConstMappedRange();
+     std::cout << "debug[0]: " << debug_data[0] << "\n";
+@@ -591,6 +643,42 @@ static void ggml_backend_webgpu_debug(webgpu_global_context & ctx) {
+ }
+ #endif
+ 
++static wgpu::BindGroup ggml_webgpu_cached_bind_group(webgpu_context &                          ctx,
++                                                     const webgpu_pipeline &                   pipeline,
++                                                     const std::vector<wgpu::BindGroupEntry> & entries) {
++    // A reused decode graph asks for the same bind groups every token.
++    const uint64_t generation = ggml_webgpu_buffer_generation.load(std::memory_order_relaxed);
++    if (ctx->bind_group_cache_generation != generation || ctx->bind_group_cache.size() > 16384) {
++        ctx->bind_group_cache.clear();
++        ctx->bind_group_cache_generation = generation;
++    }
++    std::string key;
++    const auto  append = [&key](const void * data, size_t size) {
++        key.append(static_cast<const char *>(data), size);
++    };
++    const auto pipeline_handle = pipeline.pipeline.Get();
++    append(&pipeline_handle, sizeof(pipeline_handle));
++    for (const wgpu::BindGroupEntry & entry : entries) {
++        const auto buffer_handle = entry.buffer.Get();
++        append(&entry.binding, sizeof(entry.binding));
++        append(&buffer_handle, sizeof(buffer_handle));
++        append(&entry.offset, sizeof(entry.offset));
++        append(&entry.size, sizeof(entry.size));
++    }
++    const auto found = ctx->bind_group_cache.find(key);
++    if (found != ctx->bind_group_cache.end()) {
++        return found->second;
++    }
++    wgpu::BindGroupDescriptor desc;
++    desc.layout                = pipeline.pipeline.GetBindGroupLayout(0);
++    desc.entryCount            = entries.size();
++    desc.entries               = entries.data();
++    desc.label                 = pipeline.name.c_str();
++    wgpu::BindGroup bind_group = ctx->global_ctx->device.CreateBindGroup(&desc);
++    ctx->bind_group_cache.emplace(std::move(key), bind_group);
++    return bind_group;
++}
++
+ static webgpu_encoded_op ggml_backend_webgpu_build_multi(webgpu_context &                          ctx,
+                                                          const std::vector<webgpu_dispatch_desc> & dispatches) {
+     webgpu_encoded_op            result = {};
+@@ -608,18 +696,13 @@ static webgpu_encoded_op ggml_backend_webgpu_build_multi(webgpu_context &
+         entries.push_back(ggml_webgpu_make_bind_group_entry(params_binding_num, ctx->param_arena.buffer, param_offset,
+                                                             ctx->param_arena.slot_size));
+ 
+-        wgpu::BindGroupDescriptor bind_group_desc;
+-        bind_group_desc.layout     = dispatch.pipeline.pipeline.GetBindGroupLayout(0);
+-        bind_group_desc.entryCount = entries.size();
+-        bind_group_desc.entries    = entries.data();
+-        bind_group_desc.label      = dispatch.pipeline.name.c_str();
+-        bind_groups.push_back(ctx->global_ctx->device.CreateBindGroup(&bind_group_desc));
++        bind_groups.push_back(ggml_webgpu_cached_bind_group(ctx, dispatch.pipeline, entries));
+         param_offsets.push_back(param_offset);
+     }
+ 
+     for (size_t i = 0; i < param_offsets.size(); i++) {
+-        ctx->global_ctx->queue.WriteBuffer(ctx->param_arena.buffer, param_offsets[i], dispatches[i].params.data(),
+-                                           dispatches[i].params.size() * sizeof(uint32_t));
++        ctx->param_arena.stage(param_offsets[i], dispatches[i].params.data(),
++                               dispatches[i].params.size() * sizeof(uint32_t));
+     }
+ 
+ #ifdef GGML_WEBGPU_GPU_PROFILE
+@@ -646,7 +729,10 @@ static webgpu_encoded_op ggml_backend_webgpu_build_multi(webgpu_context &
+ #else
+     for (size_t i = 0; i < dispatches.size(); i++) {
+         if (ctx->batch_compute_passes) {
+-            ctx->active_compute_pass.SetPipeline(dispatches[i].pipeline.pipeline);
++            if (ctx->pass_pipeline != dispatches[i].pipeline.pipeline.Get()) {
++                ctx->active_compute_pass.SetPipeline(dispatches[i].pipeline.pipeline);
++                ctx->pass_pipeline = dispatches[i].pipeline.pipeline.Get();
++            }
+             ctx->active_compute_pass.SetBindGroup(0, bind_groups[i]);
+             ctx->active_compute_pass.DispatchWorkgroups(dispatches[i].workgroups.first, dispatches[i].workgroups.second,
+                                                         1);
+@@ -726,6 +812,7 @@ static void ggml_backend_webgpu_buffer_memset(webgpu_global_context & ctx,
+         wgpu::CommandBuffer              command  = encoder.Finish();
+         std::vector<wgpu::CommandBuffer> commands = { command };
+         ctx->queue.Submit(commands.size(), commands.data());
++        ctx->submissions.fetch_add(1, std::memory_order_acq_rel);
+ 
+         offset += chunk_size;
+         size -= chunk_size;
+@@ -4103,6 +4190,7 @@ static ggml_status ggml_backend_webgpu_graph_compute(ggml_backend_t backend, str
+     ctx->active_command_encoder = ctx->global_ctx->device.CreateCommandEncoder();
+     if (ctx->batch_compute_passes) {
+         ctx->active_compute_pass = ctx->active_command_encoder.BeginComputePass();
++        ctx->pass_pipeline       = nullptr;
+     }
+ 
+     while (node_idx < cgraph->n_nodes) {
+@@ -4130,6 +4218,7 @@ static ggml_status ggml_backend_webgpu_graph_compute(ggml_backend_t backend, str
+             ctx->active_command_encoder = ctx->global_ctx->device.CreateCommandEncoder();
+             if (ctx->batch_compute_passes) {
+                 ctx->active_compute_pass = ctx->active_command_encoder.BeginComputePass();
++                ctx->pass_pipeline       = nullptr;
+             }
+             ctx->param_arena.reset();
+             commands.clear();
+@@ -4283,6 +4372,7 @@ static ggml_backend_i ggml_backend_webgpu_i = {
+ /* GGML Backend Buffer Interface */
+ 
+ static void ggml_backend_webgpu_buffer_free_buffer(ggml_backend_buffer_t buffer) {
++    ggml_webgpu_buffer_generation.fetch_add(1, std::memory_order_relaxed);
+     ggml_backend_webgpu_buffer_context * ctx = static_cast<ggml_backend_webgpu_buffer_context *>(buffer->context);
+     if (ctx != nullptr && ctx->buffer != nullptr) {
+         ctx->buffer.Destroy();
+@@ -4450,6 +4540,7 @@ static void ggml_backend_webgpu_buffer_set_tensor_n(ggml_backend_buffer_t
+ 
+         wgpu::CommandBuffer commands = encoder.Finish();
+         ctx->queue.Submit(1, &commands);
++        ctx->submissions.fetch_add(1, std::memory_order_acq_rel);
+ 
+         src.clear();
+         descs.clear();
+@@ -4529,6 +4620,7 @@ static void ggml_backend_webgpu_buffer_get_tensor(ggml_backend_buffer_t buffer,
+ 
+     // Submit the command buffer to the queue
+     buf_ctx->global_ctx->queue.Submit(1, &commands);
++    const uint64_t copy_submission = buf_ctx->global_ctx->submissions.fetch_add(1, std::memory_order_acq_rel) + 1;
+ 
+     // Map the staging buffer to read the data
+     ggml_backend_webgpu_map_buffer(buf_ctx->global_ctx, buf_ctx->global_ctx->get_tensor_staging_buf,
+@@ -4539,6 +4631,8 @@ static void ggml_backend_webgpu_buffer_get_tensor(ggml_backend_buffer_t buffer,
+     // Copy the data from the mapped range to the output buffer
+     std::memcpy(data, (const void *) ((const char *) mapped_range + local_offset), size);
+     buf_ctx->global_ctx->get_tensor_staging_buf.Unmap();
++    // The queue runs in order, so the finished copy also finished everything submitted before it.
++    ggml_webgpu_mark_completed(buf_ctx->global_ctx, copy_submission);
+     WEBGPU_CPU_PROFILE_TOTAL_END(get_tensor, buf_ctx->global_ctx);
+ }
+ 
+@@ -4631,6 +4725,7 @@ static void ggml_backend_webgpu_buffer_get_tensor_n(ggml_backend_buffer_t
+ 
+         // Submit the command buffer to the queue
+         global_ctx->queue.Submit(1, &commands);
++        global_ctx->submissions.fetch_add(1, std::memory_order_acq_rel);
+ 
+         // Map the staging buffer to read the data
+         ggml_backend_webgpu_map_buffer(global_ctx, global_ctx->get_tensor_staging_buf, wgpu::MapMode::Read, 0,
+diff --git a/include/llama.h b/include/llama.h
+index 3fb2bb3..4bc4513 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -761,6 +761,10 @@ extern "C" {
+             size_t n_adapters,
+             float * scales);
+ 
++    // Multiply the LoRA delta of every token by scale[seq_id] of its first sequence, so that sequences with and
++    // without the adapter can share one batch. Call it once, before the first decode. n >= n_seq_max.
++    LLAMA_API int32_t llama_set_lora_seq_scale(struct llama_context * ctx, const float * scale, size_t n);
++
+     // Apply a loaded control vector to a llama_context, or if data is NULL, clear
+     // the currently loaded vector.
+     // n_embd should be the size of a single layer's control, and data should point
+@@ -1204,6 +1208,9 @@ extern "C" {
+     LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
+ 
+     // Get the input embeddings of a specific layer, mirroring llama_get_embeddings()
++    // Skip copying the enabled layer inputs to host memory in the next decodes. Does not rebuild the graph.
++    LLAMA_API void llama_set_embeddings_layer_inp_skip(struct llama_context * ctx, bool value);
++
+     LLAMA_API float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid);
+ 
+     // Write the enabled layer inputs to a device buffer [n_layer_inp*n_embd, n_batch] instead of host memory.
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c556c7f..1774494 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1964,6 +1964,15 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+     return true;
+ }
+ 
++bool llama_context::set_lora_seq_scale(const float * scale, size_t n) {
++    if (n < cparams.n_seq_max) {
++        return false;
++    }
++    sched_need_reserve |= cparams.lora_seq_scale.empty();
++    cparams.lora_seq_scale.assign(scale, scale + n);
++    return true;
++}
++
+ void llama_context::set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales) {
+     LLAMA_LOG_DEBUG("%s: adapters = %p\n", __func__, (void *) adapters);
+ 
+@@ -3031,7 +3040,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
+ 
+ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t token_offset, size_t n_tokens) {
+     bool extracted = false;
+-    if (cparams.embeddings_layer_inp_dev) {
++    if (cparams.embeddings_layer_inp_dev || layer_inp_skip) {
+         return extracted;
+     }
+     for (uint32_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+@@ -3277,7 +3286,8 @@ ggml_cgraph * llama_context::graph_reserve(
+ 
+     auto * res = gf_res_reserve.get();
+ 
+-    const auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++    auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++    gparams.lora_active = true; // reserve for the larger graph
+ 
+     res->reset();
+ 
+@@ -3327,7 +3337,7 @@ llm_graph_params llama_context::graph_params(
+                       const llama_ubatch & ubatch,
+             const llama_memory_context_i * mctx,
+                           llm_graph_type   gtype) const {
+-    return {
++    llm_graph_params res_params = {
+         /*.model       =*/ &model,
+         /*.cparams     =*/ cparams,
+         /*.ubatch      =*/ ubatch,
+@@ -3349,6 +3359,14 @@ llm_graph_params llama_context::graph_params(
+         /*.cb          =*/ graph_get_cb(),
+         /*.res         =*/ res,
+     };
++    if (!cparams.lora_seq_scale.empty() && ubatch.seq_id) {
++        bool active = false;
++        for (uint32_t i = 0; i < ubatch.n_tokens && !active; ++i) {
++            active = !ubatch.seq_id[i] || cparams.lora_seq_scale[ubatch.seq_id[i][0]] != 0.0f;
++        }
++        res_params.lora_active = active;
++    }
++    return res_params;
+ }
+ 
+ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
+@@ -5055,6 +5073,10 @@ float * llama_get_embeddings_nextn_ith(llama_context * ctx, int32_t i) {
+     return ctx->get_embeddings_nextn_ith(i);
+ }
+ 
++void llama_set_embeddings_layer_inp_skip(llama_context * ctx, bool value) {
++    ctx->layer_inp_skip = value;
++}
++
+ float * llama_get_embeddings_layer_inp(llama_context * ctx, uint32_t lid) {
+     ctx->synchronize();
+ 
+@@ -5136,6 +5158,10 @@ int32_t llama_set_adapters_lora(
+     return 0;
+ }
+ 
++int32_t llama_set_lora_seq_scale(llama_context * ctx, const float * scale, size_t n) {
++    return ctx->set_lora_seq_scale(scale, n) ? 0 : -1;
++}
++
+ int32_t llama_set_adapter_cvec(
+         llama_context * ctx,
+           const float * data,
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 2fe0db3..11086e3 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -123,6 +123,7 @@ struct llama_context {
+ 
+     void set_embeddings (bool value);
+     void set_embeddings_nextn(bool value, bool masked);
++    bool layer_inp_skip = false;
+     void set_embeddings_layer_inp(uint32_t lid, bool enable);
+     void set_embeddings_layer_inp_dev(bool value);
+ 
+@@ -142,6 +143,8 @@ struct llama_context {
+ 
+     void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
+ 
++    bool set_lora_seq_scale(const float * scale, size_t n);
++
+     bool adapters_lora_are_same(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
+ 
+     bool set_adapter_cvec(
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 096c3d8..1ecee89 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -72,6 +72,9 @@ struct llama_cparams {
+     ggml_backend_sched_eval_callback cb_eval;
+     void * cb_eval_user_data;
+ 
++    // per-sequence LoRA scale: each token's LoRA delta is multiplied by the value of its (first) sequence
++    std::vector<float> lora_seq_scale; // empty: no mask
++
+     llama_context * ctx_other;
+ 
+     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index cb3c929..a588c8d 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -455,6 +455,24 @@ std::vector<llama_ubatch_span> llm_graph_pooling_spans(const llama_cparams & cpa
+     return llm_graph_pools_spans(cparams) ? llama_ubatch_get_spans(ubatch) : std::vector<llama_ubatch_span>();
+ }
+ 
++void llm_graph_input_lora_scale::set_input(const llama_ubatch * ubatch) {
++    std::vector<float> data;
++    data.reserve(n_rows);
++    for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
++        if (!only_out || ubatch->output[i]) {
++            data.push_back(base*cparams.lora_seq_scale[ubatch->seq_id[i][0]]);
++        }
++    }
++    GGML_ASSERT(data.size() == n_rows);
++    if (scale->buffer) {
++        ggml_backend_tensor_set(scale, data.data(), 0, data.size()*sizeof(float));
++    }
++}
++
++bool llm_graph_input_lora_scale::can_reuse(const llm_graph_params & params) {
++    return n_rows == (only_out ? params.n_outputs : params.ubatch.n_tokens) && cparams.lora_seq_scale == params.cparams.lora_seq_scale;
++}
++
+ void llm_graph_input_mean::set_input(const llama_ubatch * ubatch) {
+     if (cparams.embeddings   &&
+        (cparams.pooling_type == LLAMA_POOLING_TYPE_MEAN ||
+@@ -1816,7 +1834,8 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+     cb_func          (params.cb),
+     res              (params.res),
+     ctx0             (res->get_ctx()),
+-    gf               (res->get_gf()) {
++    gf               (res->get_gf()),
++    lora_active      (params.lora_active) {
+         res->set_params(params);
+ 
+         // the MoE cache banks in the compute buffer must be the first tensors of the graph
+@@ -1919,6 +1938,20 @@ ggml_tensor * llm_graph_context::get_input_scale(const ggml_tensor * w) const {
+     return s;
+ }
+ 
++ggml_tensor * llm_graph_context::build_lora_scale(int64_t n_rows, float base) const {
++    const bool only_out = n_rows != n_tokens;
++    GGML_ASSERT(!only_out || n_rows == n_outputs);
++    ggml_tensor *& cur = lora_scales[{only_out, base}];
++    if (!cur) {
++        auto inp = std::make_unique<llm_graph_input_lora_scale>(cparams, (uint32_t) n_rows, only_out, base);
++        cur = inp->scale = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_rows);
++        ggml_set_input(cur);
++        ggml_set_name(cur, only_out ? "lora_scale_out" : "lora_scale");
++        res->add_input(std::move(inp));
++    }
++    return cur;
++}
++
+ ggml_tensor * llm_graph_context::build_lora_mm(
+           ggml_tensor * w,
+           ggml_tensor * cur) const {
+@@ -1934,19 +1967,22 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+ 
+     for (const auto & lora : *loras) {
+         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
+-        if (lw == nullptr) {
++        if (lw == nullptr || !lora_active) {
+             continue;
+         }
+ 
+         const float adapter_scale = lora.second;
+         const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
+ 
+-        ggml_tensor * ab_cur = ggml_mul_mat(
+-                ctx0, lw->b,
+-                ggml_mul_mat(ctx0, lw->a, cur)
+-                );
++        ggml_tensor * a_cur = ggml_mul_mat(ctx0, lw->a, cur);
++        if (!cparams.lora_seq_scale.empty()) {
++            a_cur = ggml_mul(ctx0, a_cur, build_lora_scale(a_cur->ne[1], scale)); // the narrow side is the cheap place
++        }
++        ggml_tensor * ab_cur = ggml_mul_mat(ctx0, lw->b, a_cur);
+ 
+-        ab_cur = ggml_scale(ctx0, ab_cur, scale);
++        if (cparams.lora_seq_scale.empty()) {
++            ab_cur = ggml_scale(ctx0, ab_cur, scale);
++        }
+         res = ggml_add(ctx0, res, ab_cur);
+     }
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index af382cc..82135ea 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -307,6 +307,24 @@ int64_t llm_graph_n_pooled(const llama_cparams & cparams, const llama_ubatch & u
+ // the spans to pool, empty if pooling per sequence
+ std::vector<llama_ubatch_span> llm_graph_pooling_spans(const llama_cparams & cparams, const llama_ubatch & ubatch);
+ 
++// per-row LoRA scale taken from the row's sequence, for all rows or only for the output rows
++class llm_graph_input_lora_scale : public llm_graph_input_i {
++public:
++    llm_graph_input_lora_scale(const llama_cparams & cparams, uint32_t n_rows, bool only_out, float base)
++        : cparams(cparams), n_rows(n_rows), only_out(only_out), base(base) {}
++
++    void set_input(const llama_ubatch * ubatch) override;
++
++    bool can_reuse(const llm_graph_params & params) override;
++
++    ggml_tensor * scale = nullptr; // F32 [1, n_rows]
++
++    const llama_cparams cparams;
++    const uint32_t n_rows;
++    const bool only_out;
++    const float base; // alpha/rank scale of the adapter, folded into the per-row scale
++};
++
+ class llm_graph_input_mean : public llm_graph_input_i {
+ public:
+     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}
+@@ -933,6 +951,9 @@ struct llm_graph_params {
+ 
+     llm_graph_result * res;
+ 
++    // false if a per-sequence LoRA scale is set and no token of the ubatch uses the adapter
++    bool lora_active = true;
++
+     // return true if the "other" params would result in a graph with the same topology as with the current params
+     //   having the same topology allows us to reuse the graph in some cases
+     bool allow_reuse(const llm_graph_params & other) const {
+@@ -1010,6 +1031,7 @@ struct llm_graph_params {
+             gtype == other.gtype &&
+             cvec  == other.cvec  &&
+             loras == other.loras &&
++            lora_active == other.lora_active &&
+             cross == other.cross;
+     }
+ };
+@@ -1198,6 +1220,10 @@ struct llm_graph_context {
+     ggml_context * ctx0 = nullptr;
+     ggml_cgraph  * gf   = nullptr;
+ 
++    const bool lora_active;
++    mutable std::map<std::pair<bool, float>, ggml_tensor *> lora_scales;
++    ggml_tensor * build_lora_scale(int64_t n_rows, float base) const;
++
+     llm_graph_context(const llm_graph_params & params);
+     virtual ~llm_graph_context() = default;
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5fddbbf..875077e 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,4 +1,5 @@
+ #include "server-context.h"
++#include <set>
+ #include <atomic>
+ #include <thread>
+ #include "base64.hpp"
+@@ -274,6 +275,8 @@ struct server_slot {
+     llama_context * ctx_tgt = nullptr;
+     llama_context * ctx_dft = nullptr;
+ 
++    std::vector<float> layer_inp; // waits for the next partial response, see task_params::layer_inp
++
+     common_memory mem;
+ 
+     // multimodal
+@@ -556,6 +559,11 @@ struct server_slot {
+         }
+     }
+ 
++    // one plain adapter: its scale is applied per sequence, so slots with and without it share a batch
++    static bool lora_seq_masked(const std::vector<common_adapter_lora_info> & l) {
++        return l.size() == 1 && l[0].ptr && llama_adapter_get_alora_n_invocation_tokens(l[0].ptr) == 0;
++    }
++
+     bool can_batch_with(server_slot & other_slot) const {
+         GGML_ASSERT(task);
+ 
+@@ -572,7 +580,7 @@ struct server_slot {
+ 
+         return task->type == other_slot.task->type
+             && inp_embd.size() == other_slot.inp_embd.size()
+-            && are_lora_equal(lora, other_slot.lora);
++            && (lora_seq_masked(lora) || are_lora_equal(lora, other_slot.lora));
+     }
+ 
+     // returns -1 if the generation is limitless
+@@ -2375,6 +2383,8 @@ private:
+         } else {
+             res->content = slot.generated.substr(slot.n_sent_text - tkn.text_to_send.size(), tkn.text_to_send.size());
+             res->tokens.assign(1, tkn.tok);
++            res->layer_inp = std::move(slot.layer_inp);
++            slot.layer_inp.clear();
+         }
+ 
+         res->n_decoded             = slot.stats.n_gen;
+@@ -3638,7 +3648,20 @@ private:
+ 
+             // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
+             // apply lora, only need to do it once per batch
+-            common_set_adapter_lora(ctx_tgt, slot_batched->lora);
++            if (server_slot::lora_seq_masked(slot_batched->lora)) {
++                auto on = slot_batched->lora;
++                on[0].scale = 1.0f;
++                common_set_adapter_lora(ctx_tgt, on);
++                std::vector<float> scale(llama_n_seq_max(ctx_tgt), 0.0f);
++                for (const auto & slot : slots) {
++                    if (slot.id < (int) scale.size() && !slot.lora.empty()) {
++                        scale[slot.id] = slot.lora[0].scale;
++                    }
++                }
++                GGML_ASSERT(llama_set_lora_seq_scale(ctx_tgt, scale.data(), scale.size()) == 0);
++            } else {
++                common_set_adapter_lora(ctx_tgt, slot_batched->lora);
++            }
+ 
+             // if the lora is temporarily disabled for an alora, re-enable it
+             // for next time
+@@ -4656,6 +4679,14 @@ private:
+         return true;
+     }
+ 
++    // stays on once it was asked for, switching it reserves the graph again
++    std::set<int32_t> layer_inp_on;
++    void enable_layer_inp(int32_t il) {
++        if (il <= llama_model_n_layer(model_tgt) && layer_inp_on.insert(il).second) {
++            llama_set_embeddings_layer_inp(ctx_tgt, il, true);
++        }
++    }
++
+     // returns true = success ; false = retry with smaller batch size
+     // throw std::runtime_error on fatal error
+     bool decode(int32_t & n_batch, int32_t off) {
+@@ -4684,6 +4715,15 @@ private:
+             }
+         }
+ 
++        bool read_layer_inp = false;
++        for (const auto & slot : slots) {
++            if ((slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT) && slot.task && slot.task->params.layer_inp >= 0) {
++                enable_layer_inp(slot.task->params.layer_inp);
++                read_layer_inp = true;
++            }
++        }
++        llama_set_embeddings_layer_inp_skip(ctx_tgt, !read_layer_inp); // the copy costs time at every step
++
+         bool has_output = false;
+         for (int i = off; i < off + batch.view.size(); ++i) {
+             has_output |= batch.tokens[i].output;
+@@ -4818,6 +4858,21 @@ private:
+                 slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
+         };
+ 
++        iterate(slots, [&](server_slot & slot) {
++            // the layer was switched on when the prompt was added to the batch
++            if ((slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT) && slot.task->params.layer_inp >= 0) {
++                const int32_t n_embd = llama_model_n_embd(model_tgt);
++                for (int32_t i = off + n_batch_tokens - 1; i >= off; i--) {
++                    const auto & t = batch.tokens[i];
++                    if (t.id_slot == slot.id && t.is_prompt && t.token == slot.task->params.layer_inp_token) {
++                        const float * h = llama_get_embeddings_layer_inp(ctx_tgt, slot.task->params.layer_inp) + (size_t) (i - off) * n_embd;
++                        slot.layer_inp.assign(h, h + n_embd);
++                        break;
++                    }
++                }
++            }
++        });
++
+         iterate(slots, [&](server_slot & slot) {
+             // optionally send prompt processing progress
+             if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT) {
+diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
+index e111e98..7396c54 100644
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -22,6 +22,12 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+     add((new field_bool("timings_per_token", params.timings_per_token))
+         ->set_desc("Include prompt processing and text generation speed information in each response"));
+ 
++    add((new field_num("layer_inp", params.layer_inp))
++        ->set_desc("Return the input embedding of this layer at the last `layer_inp_token` of the prompt, with the first token. -1 = off"));
++
++    add((new field_num("layer_inp_token", params.layer_inp_token))
++        ->set_desc("Token whose last occurrence in the prompt is read for `layer_inp`"));
++
+     add((new field_bool("stream", params.stream))
+         ->set_desc("Allows receiving each predicted token in real-time instead of waiting for the completion to finish"));
+ 
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 34963a6..014d5ba 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -1154,6 +1154,9 @@ json server_task_result_cmpl_partial::to_json_non_oaicompat() {
+     if (!prob_output.probs.empty()) {
+         res["completion_probabilities"] = completion_token_output::probs_vector_to_json({prob_output}, post_sampling_probs);
+     }
++    if (!layer_inp.empty()) {
++        res["layer_inp"] = layer_inp;
++    }
+     return res;
+ }
+ 
+@@ -1192,6 +1195,9 @@ json server_task_result_cmpl_partial::to_json_oaicompat() {
+         res["prompt_progress"] = progress.to_json();
+     }
+ 
++    if (!layer_inp.empty()) {
++        res["layer_inp"] = layer_inp;
++    }
+     return res;
+ }
+ 
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index b558a2e..9e29f28 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -78,6 +78,9 @@ struct server_control_response {
+ };
+ 
+ struct task_params {
++    int32_t layer_inp       = -1; // return the input of this layer at the last layer_inp_token of the prompt
++    int32_t layer_inp_token = -1;
++
+     bool stream          = false;
+     bool include_usage   = false;
+     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
+@@ -513,6 +516,7 @@ struct server_task_result_cmpl_partial : server_task_result {
+     std::string        oaicompat_model;
+     std::string        oaicompat_cmpl_id;
+     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
++    std::vector<float> layer_inp; // see task_params::layer_inp
+     bool is_updated = false;
+ 
+     // Streaming state copied from task_result_state for this chunk
