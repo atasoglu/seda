@@ -1,0 +1,456 @@
+"""One conversation by voice: microphone frames in, events and sound out."""
+
+import json
+import queue
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from ..hub import download
+from . import _FILES, DEFAULT_REPO_ID, LiveModel
+from .audio import SpeechRecognizer, Voice, WrittenForm
+from .detector import FRAME, SpeechProbability, TurnDetector
+from .text import is_not_speech, is_stop, is_stop_remainder
+
+_CONTINUE = 2.0  # seconds: cut off sooner than this, the user had only paused
+_SOURCES = {"talker": "talker", "reasoner": "reasoner", "chat": "small_talk"}
+
+
+class LiveAssistant:
+    """The models, loaded once and shared by all sessions."""
+
+    def __init__(self, model_dir: str | Path, native: str | Path):
+        d, native = Path(model_dir), Path(native)
+        self.model = LiveModel(d, native)
+        c = self.config = self.model.config
+        self.recognizer = SpeechRecognizer(
+            native, d / c["asr"]["model"], d / c["asr"]["language_model"]
+        )
+        self.written = WrittenForm(
+            native, d / c["formatter"]["model"], d / c["formatter"]["tokenizer"]
+        )
+        vocab = json.loads((d / c["tts"]["vocab"]).read_text(encoding="utf-8"))["vocab"]
+        self.voice = Voice(native, d / c["tts"]["model"], vocab)
+        self.vad = d / c["vad"]["model"]
+        # The first use of every part is slow; the first user should not pay for it
+        self.written("bugün ankarada hava yirmi dört derece")
+        self.recognizer.stream().finish()
+        for text in ("Merhaba.", "Türkiye'nin başkenti neresi?"):
+            for _ in self.model.reply(text):
+                pass
+        for _ in self.voice.stream("Merhaba, nasılsınız?"):
+            pass
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        repo_id: str = DEFAULT_REPO_ID,
+        *,
+        native: str | Path,
+        revision: str | None = None,
+    ) -> "LiveAssistant":
+        files = [*_FILES, "asr/*", "formatter/*", "tts/*", "vad/*"]
+        return cls(download(repo_id, revision=revision, files=files), native)
+
+
+class LiveSession:
+    """``emit(type, **details)`` is called from several threads.
+
+    listening, duck { on }, partial { text }, user { turn, text }, say { turn, part, text, kind, source, times },
+    audio { turn, part, samples } (48 kHz float32), whole { turn, part } (all of its sound has been sent),
+    thought { turn, text, end }, done { turn, times },
+    interrupted { turn }, stopped { turn }, not_speech, discarded, error { message }.
+    """
+
+    def __init__(self, assistant: LiveAssistant, emit: Callable[..., None]):
+        self.a, self.emit = assistant, emit
+        vad = assistant.config["vad"]
+        self.detector = TurnDetector(
+            self._on,
+            silence=vad["end_of_turn_silence_ms"],
+            prepare=vad["prepare_after_silence_ms"],
+        )
+        self._probability = SpeechProbability(assistant.vad)
+        self._ears = ThreadPoolExecutor(1)  # one after the other, in order
+        self._control = ThreadPoolExecutor(1)
+        self._stream = assistant.recognizer.stream()
+        self._left = np.zeros(0, np.float32)
+        self._peeking = self._interrupting = False
+        self._utterance = 0
+        self.history: list[tuple[str, str]] = []
+        self.pending = ""
+        self.turn: Turn | None = None
+        self.candidate: Turn | None = None
+        self._confirming: Turn | None = None
+        self._number = 0
+
+    # --- what the user does
+    def push(self, samples: np.ndarray) -> None:
+        """Microphone audio, 16 kHz float32 mono, in pieces of any length and in real time."""
+        x, at = np.concatenate([self._left, samples]), time.perf_counter()
+        for i in range(0, len(x) - FRAME + 1, FRAME):
+            frame = x[i : i + FRAME].astype(np.float32)
+            self.detector.push(frame, at, self._probability(frame), self.busy)
+        self._left = x[len(x) // FRAME * FRAME :]
+
+    def mute(self) -> None:
+        self._drop()
+        self.detector.reset()
+        self._probability.reset()
+        self._left = np.zeros(0, np.float32)
+
+    def stop(self) -> None:
+        """Be quiet: no answer, and the question is not joined to the next words."""
+        self._drop()
+        if self.busy:
+            self._quiet()
+
+    def pause(self) -> None:
+        """Silent and deaf; the conversation stays. Also takes back a question that was just asked."""
+        if self._confirming is not self.turn and self._confirming:
+            self._confirming.cancel()
+        self.stop()
+        self.mute()
+
+    def new_chat(self) -> None:
+        self._drop()
+        if self.turn:
+            self.turn.cancel()
+        self.history, self.pending, self.turn = [], "", None
+        self.detector.reset()
+
+    def close(self) -> None:
+        self.new_chat()
+        self._ears.shutdown(wait=False, cancel_futures=True)
+        self._control.shutdown(wait=False, cancel_futures=True)
+
+    @property
+    def busy(self) -> bool:
+        t = self.turn
+        return bool(t and not t.cancelled and (not t.finished or t.playing))
+
+    # --- what the detector reports
+    def _on(self, name: str, **d) -> None:
+        getattr(self, f"_on_{name}")(**d)
+
+    def _on_duck(self, on):
+        self.emit("duck", on=on)
+
+    def _on_start(self, interrupting, first):
+        self._utterance += 1
+        self._interrupting = interrupting
+
+        def fresh():
+            self._stream = self.a.recognizer.stream()
+
+        self._ears.submit(fresh)
+        if interrupting and self.turn:
+            self.turn.cancel()
+            self.emit("interrupted", turn=self.turn.number)
+        self.emit("listening")
+
+    def _on_speech(self, frames, voiced):
+        self._ears.submit(lambda: self._stream.feed(np.concatenate(frames)))
+        if voiced and not self._peeking:  # words for the screen
+            self._peeking, utterance = True, self._utterance
+
+            def peek():
+                try:
+                    text = self._stream.copy().finish()
+                    if (
+                        text
+                        and utterance == self._utterance
+                        and self.detector.speaking
+                    ):
+                        self.emit("partial", text=text)
+                finally:
+                    self._peeking = False
+
+            self._ears.submit(peek)
+
+    def _on_brief(self, frames):
+        turn = self.turn
+
+        def listen():
+            s = self.a.recognizer.stream()
+            s.feed(np.concatenate(frames))
+            if (
+                is_stop(s.finish())
+                and turn
+                and turn is self.turn
+                and not turn.cancelled
+            ):
+                self._quiet()
+
+        self._ears.submit(listen)
+
+    def _on_prepare(self, rest, score, last_voiced):
+        self._drop()
+        if self.turn:
+            self.turn.cancel()
+        self.candidate = Turn(self, self._number + 1, rest, score)
+        self.candidate.start()
+
+    def _on_resume(self):
+        self._drop()
+
+    def _on_discard(self):
+        self._drop()
+        self.emit("discarded")
+
+    def _on_end(self, prepared, rest, score, last_voiced):
+        if not prepared or not self.candidate:
+            self._on_prepare(rest, score, last_voiced)
+        turn, self.candidate = self.candidate, None
+        turn.last_voiced, turn.confirmed_at = last_voiced, time.perf_counter()
+        self._confirming = turn
+        self._control.submit(self._confirm, turn)
+
+    def _confirm(self, turn: "Turn") -> None:
+        turn.heard.wait(2)
+        if turn.cancelled:
+            return
+        if is_not_speech(turn.raw, turn.score):
+            turn.cancel()
+            self.emit("not_speech")
+            return
+        old = self.turn
+        recent = old and (
+            self._interrupting
+            or old.stopped
+            or time.perf_counter() - old.sound_until < 2
+        )
+        if recent and (
+            is_stop(turn.raw) or (self._interrupting and is_stop_remainder(turn.raw))
+        ):
+            turn.cancel()
+            self._quiet()
+            return
+        self.history, self.pending = turn.history, turn.pending
+        self._number, self.turn = turn.number, turn
+        self.emit("user", turn=turn.number, text=turn.own)
+        turn.release()
+
+    def _drop(self) -> None:
+        if self.candidate:
+            self.candidate.cancel()
+        self.candidate = None
+
+    def _quiet(self) -> None:
+        self._drop()
+        turn = self.turn
+        turn.stopped = True
+        turn.cancel()
+        if not self.detector.speaking:
+            self.detector.forget_brief()
+        self.emit("stopped", turn=turn.number)
+
+    def context(self) -> tuple[list[tuple[str, str]], str]:
+        """History and unfinished question that the next turn sees."""
+        t = self.turn
+        if not t:
+            return self.history, self.pending
+        t.heard.wait(2)
+        said = t.heard_answer()
+        question = " ".join(x for x in (self.pending, t.raw) if x)
+        if (
+            not said
+            and not t.stopped
+            and t.cut_after is not None
+            and t.cut_after < _CONTINUE
+        ):
+            return self.history, question  # the next words continue the sentence
+        turn = (t.text or question or "(anlaşılamadı)", said or "…")
+        return [*self.history, turn], ""
+
+
+class Turn:
+    """Prepared while the user may still go on; nothing is heard before ``release``."""
+
+    def __init__(self, session: LiveSession, number: int, rest, score: float):
+        self.s, self.number, self.rest, self.score = session, number, rest, score
+        self.raw = self.own = self.text = self.pending = ""
+        self.history: list = []
+        self.heard, self.confirmed = threading.Event(), threading.Event()
+        self._cancel = threading.Event()
+        self._lines: queue.Queue = queue.Queue()
+        self._held: list | None = []
+        self._lock = threading.Lock()
+        self.parts: list[dict] = []
+        self.started = time.perf_counter()
+        self.sound_until = 0.0
+        self.finished = self.stopped = False
+        self.cut_after = self.cut_at = None
+        self.last_voiced = self.confirmed_at = self.started
+        self.marks: dict[str, float] = {}
+        self.info: dict = {}
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    @property
+    def playing(self) -> bool:
+        return not self.cancelled and time.perf_counter() < self.sound_until
+
+    def start(self) -> None:
+        for work in (self._answer, self._speak):
+            threading.Thread(target=self._run, args=(work,), daemon=True).start()
+
+    def _run(self, work) -> None:
+        try:
+            work()
+        except Exception as e:
+            if not self.cancelled:
+                self.cancel()
+                self.s.emit("error", message=f"{type(e).__name__}: {e}")
+
+    def cancel(self) -> None:
+        now = time.perf_counter()
+        if not self.cancelled:
+            over = self.finished and now >= self.sound_until
+            self.cut_after, self.cut_at = (None if over else now - self.started), now
+        self._cancel.set()
+        self._lines.put(None)
+
+    def _mark(self, name: str) -> None:
+        self.marks.setdefault(name, time.perf_counter())
+
+    def _listen(self) -> bool:
+        def finish():
+            stream = self.s._stream.copy()
+            if self.rest:
+                stream.feed(np.concatenate(self.rest))
+            return stream.finish()
+
+        try:
+            self.raw = self.s._ears.submit(finish).result()
+            self.own = self.s.a.written(self.raw) if self.raw else ""
+            self.history, self.pending = self.s.context()
+            joined = f"{self.pending} {self.raw}" if self.pending else ""
+            self.text = (
+                self.s.a.written(joined) if joined and self.raw else self.own
+            )
+            self._mark("text")
+        finally:
+            self.heard.set()
+        return bool(self.text) and not self.cancelled
+
+    def _answer(self) -> None:
+        if self._listen():
+            for e in self.s.a.model.reply(
+                self.text, self.history, seed=self.number, stop=self._cancel
+            ):
+                if e.kind == "route":
+                    self._mark("route")
+                    self.info["route"] = e.text
+                elif e.kind == "talker":
+                    self._mark("talker")
+                    self._lines.put((e.text, "filler", "talker"))
+                elif e.kind == "answer":
+                    self._mark("answer")
+                    self._lines.put((e.text, "answer", _SOURCES[e.info["by"]]))
+                elif e.kind == "thought":
+                    self._mark("thinking")
+                    end = e.info.get("end", False)
+                    if end:
+                        self._mark("thought")
+                    self._show("thought", text=e.text, end=end)
+                elif e.kind == "done":
+                    self.info["tokens"] = e.info.get("thinking_tokens")
+                    self.info["shared"] = e.info["shared"]
+        self._lines.put(None)
+
+    def _speak(self) -> None:
+        while (line := self._lines.get()) and not self.cancelled:
+            text, kind, source = line
+            part = {
+                "number": len(self.parts),
+                "text": text,
+                "kind": kind,
+                "source": source,
+                "samples": 0,
+                "whole": False,
+            }
+            self.parts.append(part)
+            for x in self.s.a.voice.stream(text, stopped=self._cancel.is_set):
+                self._mark("audio")
+                part["samples"] += len(x)
+                self._show("audio", part=part, samples=x)
+            part["whole"] = True
+            self._show("whole", part=part["number"])
+        if not self.cancelled:
+            self.confirmed.wait()
+            self.finished = True
+            if not self.cancelled:
+                self.s.emit("done", turn=self.number, times=self.times())
+
+    def _show(self, name: str, **d) -> None:
+        with self._lock:
+            if self._held is not None:
+                self._held.append((name, d))
+                return
+            self._send(name, **d)
+
+    def release(self) -> None:
+        with self._lock:
+            held, self._held = self._held, None
+            for name, d in held:
+                self._send(name, **d)
+        self.confirmed.set()
+
+    def _send(self, name: str, **d) -> None:
+        if self.cancelled:
+            return
+        if name != "audio":
+            self.s.emit(name, turn=self.number, **d)
+            return
+        part, now = d["part"], time.perf_counter()
+        begin = max(now, self.sound_until)
+        self.sound_until = begin + len(d["samples"]) / Voice.SAMPLE_RATE
+        if "start" not in part:
+            part["start"] = begin
+            self.marks.setdefault("sound", begin)
+            if part["kind"] == "answer":
+                self.marks.setdefault("answerSound", begin)
+            shown = {k: part[k] for k in ("text", "kind", "source")}
+            self.s.emit(
+                "say",
+                turn=self.number,
+                part=part["number"],
+                times=self.times(),
+                **shown,
+            )
+        self.s.emit(
+            "audio", turn=self.number, part=part["number"], samples=d["samples"]
+        )
+
+    def heard_answer(self) -> str:
+        """The part of the answer that has been played, by the server's clock."""
+        out, now = [], self.cut_at or time.perf_counter()
+        for p in self.parts:
+            if p["kind"] != "answer" or not p["samples"] or "start" not in p:
+                continue
+            r = (now - p["start"]) / (p["samples"] / Voice.SAMPLE_RATE)
+            if r >= 0.97 and p["whole"]:
+                out.append(p["text"])
+                continue
+            if r > 0.1:
+                cut = p["text"][: int(len(p["text"]) * min(r, 1))]
+                out.append((cut.rsplit(" ", 1)[0] if " " in cut else cut) + "…")
+            break
+        return " ".join(out)
+
+    def times(self) -> dict:
+        """Milliseconds since the last voiced frame."""
+        ms = {k: round(1000 * (v - self.last_voiced)) for k, v in self.marks.items()}
+        ms["confirmed"] = round(1000 * (self.confirmed_at - self.last_voiced))
+        tokens = self.info.get("tokens")
+        if tokens and "thought" in self.marks and "thinking" in self.marks:
+            seconds = self.marks["thought"] - self.marks["thinking"]
+            ms["speed"] = round(max(tokens - 16, 0) / max(seconds, 0.001), 1)
+        return {**ms, **self.info}

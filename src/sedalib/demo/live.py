@@ -1,0 +1,104 @@
+"""seda-live as a Gradio app: the page of the browser version, with the models on the server.
+
+    python -m sedalib.demo.live
+
+``SEDA_LIVE_NATIVE`` is the folder of the engine libraries; ``SEDA_LIVE_MODEL`` a local model folder (default: the Hub).
+The microphone is sent to this server and is not stored.
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from gradio import Server
+
+from sedalib.live.session import LiveAssistant, LiveSession
+
+PAGE = Path(__file__).parent / "live_page"
+
+
+def build(assistant: LiveAssistant) -> Server:
+    server = Server()
+    server.mount("/ui", StaticFiles(directory=PAGE))
+
+    @server.get("/")
+    def page():
+        return FileResponse(PAGE / "index.html")
+
+    @server.api(name="reply")
+    def reply(text: str) -> str:
+        """Answer one question by text, without history."""
+        return " ".join(
+            e.text for e in assistant.model.reply(text) if e.kind == "answer"
+        )
+
+    @server.websocket("/live")
+    async def live(socket: WebSocket):
+        await socket.accept()
+        loop, out = asyncio.get_running_loop(), asyncio.Queue()
+
+        def emit(event, /, **d):
+            if event == "audio":
+                head = np.array([d["turn"], d["part"]], np.uint32).tobytes()
+                pcm = np.clip(d["samples"], -1, 1) * 32767
+                item = head + pcm.astype(np.int16).tobytes()
+            else:
+                item = json.dumps({"type": event, **d}, ensure_ascii=False)
+            loop.call_soon_threadsafe(out.put_nowait, item)
+
+        async def send():
+            while True:
+                item = await out.get()
+                if isinstance(item, bytes):
+                    await socket.send_bytes(item)
+                else:
+                    await socket.send_text(item)
+
+        session = await asyncio.to_thread(LiveSession, assistant, emit)
+        sender = asyncio.create_task(send())
+        emit("ready")
+        try:
+            while True:
+                m = await socket.receive()
+                if m["type"] == "websocket.disconnect":
+                    break
+                if m.get("bytes"):
+                    x = np.frombuffer(m["bytes"], np.int16).astype(np.float32) / 32768
+                    await asyncio.to_thread(session.push, x)
+                    continue
+                d = json.loads(m["text"])
+                if d["op"] == "silence":
+                    session.detector.silence = min(3000, max(200, int(d["ms"])))
+                elif d["op"] in ("mute", "stop", "pause", "new"):
+                    call = session.new_chat if d["op"] == "new" else None
+                    await asyncio.to_thread(call or getattr(session, d["op"]))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sender.cancel()
+            await asyncio.to_thread(session.close)
+
+    return server
+
+
+def main() -> None:
+    native = os.environ["SEDA_LIVE_NATIVE"]
+    local = os.environ.get("SEDA_LIVE_MODEL")
+    assistant = (
+        LiveAssistant(local, native)
+        if local
+        else LiveAssistant.from_pretrained(native=native)
+    )
+    build(assistant).launch(
+        server_name=os.environ.get("GRADIO_SERVER_NAME", "127.0.0.1"),
+        server_port=int(os.environ.get("GRADIO_SERVER_PORT", "7860")),
+    )
+
+
+if __name__ == "__main__":
+    main()
