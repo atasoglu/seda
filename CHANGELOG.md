@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Live model (early preview): `sedalib.live` runs [seda-live-v1](https://huggingface.co/atasoglu/seda-live-v1), Turkish speech to speech, with a Gradio demo (`python -m sedalib.demo.live`) and a subset of the OpenAI Realtime API at `/v1/realtime`. It needs native engine libraries that are not published yet.
+
 ## [1.4.2] - 2026-12-27
 
 ### Changed

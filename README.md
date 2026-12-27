@@ -12,16 +12,80 @@ Lightweight, low-latency Turkish speech models for real-time applications.
 
 Seda aims to provide models that are small enough to run on a CPU, fast enough for live audio, accurate enough for production, and available for commercial use. `sedalib` is the Python package for running them. It ships streaming speech recognition (STT) on top of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and speech synthesis (TTS) with onnxruntime.
 
+## New: seda-live-v1
+
+**A Turkish speech-to-speech model that thinks while it speaks.** You talk, and it usually starts to answer in under a second. While it is already talking, it works out the full answer.
+
+**[Try it in your browser](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)** · [Model](https://huggingface.co/atasoglu/seda-live-v1) · [Browser code](web) · [Python code](src/sedalib/live)
+
+- **One model, three roles.** A single 4-bit Gemma 4 E2B talks (Talker), thinks (Reasoner) and chats (Chat).
+- **Private.** Everything runs on your own device. Your voice never leaves it.
+- **Nothing to install.** The browser version needs desktop Chrome or Edge and a graphics card with at least 4 GB of memory. The first visit downloads 3.8 GB.
+
+### In Python
+
+`sedalib.live` runs the same model on your own machine or server. Here the Talker and the Reasoner start at the same moment and share batches; in the browser the Reasoner starts slightly later.
+
+> **Early preview.** The Python version needs native engine libraries (a patched llama.cpp and the speech engines) that are not published yet, and it is not in the PyPI release. Until then, use the browser version. The examples show the API with `native` pointing to those libraries.
+
+```python
+from sedalib.live import LiveModel
+
+model = LiveModel.from_pretrained(native="path/to/engine")
+for event in model.reply("Bir saat kaç saniyedir?"):
+    if event.kind in ("talker", "answer"):
+        print(event.kind, event.text)
+# talker Tabii, hemen kontrol ediyorum.
+# answer Bir saat 3600 saniyedir.
+```
+
+The demo has the same page as the browser version, on http://127.0.0.1:7860:
+
+```bash
+SEDA_LIVE_NATIVE=path/to/engine python -m sedalib.demo.live
+```
+
+It also serves a subset of the OpenAI Realtime API, so OpenAI's own libraries can talk to it:
+
+```python
+import asyncio
+from openai import AsyncOpenAI
+
+client = AsyncOpenAI(api_key="local", base_url="http://127.0.0.1:7860/v1")
+
+
+async def main():
+    async with client.realtime.connect(model="seda-live-v1") as c:
+        await c.session.update(
+            session={"type": "realtime", "output_modalities": ["text"]}
+        )
+        content = [{"type": "input_text", "text": "Bir saat kaç saniyedir?"}]
+        await c.conversation.item.create(
+            item={"type": "message", "role": "user", "content": content}
+        )
+        await c.response.create()
+        async for event in c:
+            if event.type == "response.output_text.done":
+                print(event.text)
+            elif event.type == "response.done":
+                break
+
+
+asyncio.run(main())
+```
+
+Speech works the same way, as 24 kHz PCM. Tools are not supported. The server does not check API keys, so do not expose it to the internet.
+
 ## Models
 
-| Model | Task | Architecture | Params | FLEURS-TR test WER |
-| --- | --- | --- | --- | --- |
-| [seda-v0.2](https://huggingface.co/atasoglu/seda-v0.2) | Streaming STT | Zipformer2 transducer + second pass | 66.1M | 6.38 (`accurate`), 7.26 (`balanced`) |
-| [seda-v0.2-tiny](https://huggingface.co/atasoglu/seda-v0.2-tiny) | Streaming STT | Zipformer2 transducer + second pass | 4.5M | 10.51 (`accurate`), 11.24 (`balanced`) |
-| [seda-v0.1](https://huggingface.co/atasoglu/seda-v0.1) | Streaming STT | Zipformer2 transducer | 66.1M | 11.60 |
-| [seda-tts-v0.1](https://huggingface.co/atasoglu/seda-tts-v0.1) | TTS | VITS + BERT | 19.1M + 29.3M | – |
+| Model | Task | Architecture | Params |
+| --- | --- | --- | --- |
+| [seda-v0.2](https://huggingface.co/atasoglu/seda-v0.2) | Streaming STT | Zipformer2 transducer + second pass | 66.1M |
+| [seda-v0.2-tiny](https://huggingface.co/atasoglu/seda-v0.2-tiny) | Streaming STT | Zipformer2 transducer + second pass | 4.5M |
+| [seda-v0.1](https://huggingface.co/atasoglu/seda-v0.1) | Streaming STT | Zipformer2 transducer | 66.1M |
+| [seda-tts-v0.1](https://huggingface.co/atasoglu/seda-tts-v0.1) | TTS | VITS + BERT | 19.1M + 29.3M |
 
-For comparison, Whisper small scores 11.87, Whisper medium 6.62 and Whisper large-v3 4.62 on the same set. See the [seda-v0.2 card](https://huggingface.co/atasoglu/seda-v0.2) for noisy, telephone and broadcast audio. seda-v0.2-tiny is distilled from seda-v0.2 for slow CPUs, phones and the browser: its acoustic model is 7 MB, and it runs every mode with the same options (`Recognizer.from_pretrained("atasoglu/seda-v0.2-tiny")`).
+Accuracy on different kinds of audio is on the model cards. seda-v0.2-tiny is distilled from seda-v0.2 for slow CPUs, phones and the browser: its acoustic model is 7 MB, and it runs every mode with the same options (`Recognizer.from_pretrained("atasoglu/seda-v0.2-tiny")`).
 
 seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in a whisper (4). It starts speaking 80–150 ms after it gets the text and runs about 4.5× faster than real time on one CPU thread. See [Speech synthesis](#speech-synthesis) and the [model card](https://huggingface.co/atasoglu/seda-tts-v0.1) for samples.
 
@@ -181,4 +245,4 @@ SEDA_TEST_TTS_MODEL=atasoglu/seda-tts-v0.1 uv run pytest tests/test_synthesizer.
 
 ## License
 
-The code is released under Apache-2.0. The seda-v0.2 and seda-v0.2-tiny model files are CC BY-SA 4.0, because parts of their training data are share-alike: Khan Academy for the acoustic model, and Wikipedia for the language model and the formatter. The Silero VAD file shipped with the model is MIT. seda-tts-v0.1 is Apache-2.0; its BERT is MIT, and its training speech was made with Ahenk TTS (CC BY 4.0), which must be credited. Commercial use is allowed under these terms; see the model cards for details.
+The code is released under Apache-2.0. The seda-v0.2 and seda-v0.2-tiny model files are CC BY-SA 4.0, because parts of their training data are share-alike: Khan Academy for the acoustic model, and Wikipedia for the language model and the formatter. The Silero VAD file shipped with the model is MIT. seda-tts-v0.1 is Apache-2.0; its BERT is MIT, and its training speech was made with Ahenk TTS (CC BY 4.0), which must be credited. Commercial use is allowed under these terms; see the model cards for details. seda-live-v1 combines several models; their licences are listed on [its page](https://huggingface.co/atasoglu/seda-live-v1).
