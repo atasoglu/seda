@@ -76,6 +76,9 @@ class LiveModel:
     ``native`` is the folder with the engine libraries. Without it they are downloaded from the Hugging Face Hub.
     """
 
+    hub: tuple[str, str | None] | None = (
+        None  # repository and revision, when it came from the Hub
+    )
     marker = ""  # stands for an image in a prompt; empty until images can be read
 
     def __init__(self, model_dir: str | Path, native: str | Path | None = None):
@@ -105,14 +108,22 @@ class LiveModel:
         native: str | Path | None = None,
         revision: str | None = None,
     ) -> "LiveModel":
-        return cls(download(repo_id, revision=revision, files=_FILES), native)
+        model = cls(download(repo_id, revision=revision, files=_FILES), native)
+        model.hub = repo_id, revision
+        return model
 
     def load_vision(self) -> None:
-        """Let the Reasoner see images. Takes about 0.4 GB more of graphics memory."""
+        """Let the Reasoner see images. Takes about 0.4 GB more of graphics memory.
+
+        With a model from the Hub, the first call downloads the image encoder.
+        """
         with self._loading:
             if self.marker:
                 return
             path = self.path / _VISION
+            if not path.is_file() and self.hub:
+                repo_id, revision = self.hub
+                path = download(repo_id, revision=revision, files=[_VISION]) / _VISION
             if not path.is_file():
                 raise FileNotFoundError(path)
             self.marker = self.engine.load_vision(path, _IMAGE_TOKENS)

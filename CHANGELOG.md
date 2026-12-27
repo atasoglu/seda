@@ -6,9 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
 ### Added
 
-- Live model (early preview): `sedalib.live` runs [seda-live-v1](https://huggingface.co/atasoglu/seda-live-v1), Turkish speech to speech, with a Gradio demo (`python -m sedalib.demo.live`) and a subset of the OpenAI Realtime API at `/v1/realtime`. It needs native engine libraries that are not published yet.
+- Live model: `sedalib.live` runs [seda-live-v1](https://huggingface.co/atasoglu/seda-live-v1), a Turkish speech-to-speech model that thinks while it speaks, on an NVIDIA graphics card under Windows and Linux. One Gemma 4 E2B serves the Talker and the Reasoner, which start at the same time and share batches. `LiveModel.from_pretrained()` answers text (and images), `LiveSession` holds a spoken conversation. Needs the new `live` extra; the engine libraries are downloaded from the model's repository and checked against checksums in the package.
+- Live demo (`python -m sedalib.demo.live`): the page of the browser version with the models on the server, for speech and, optionally, images.
+- A subset of the OpenAI Realtime API in the live demo, at `/v1/realtime`: text, 24 kHz speech, server VAD, interruption with `conversation.item.truncate`, images. Unsupported settings return an error. There is no API key check, so keep the server on your own computer.
+- The folder `native` holds the source of the engine libraries and the steps to build them.
+
+### Fixed
+
+- The extras `format` and `tts` keep tokenizers below 1.0, which was released on 2026-12-15 without the methods sedalib uses: a fresh install of 1.4.2 with one of them fails.
 
 ## [1.4.2] - 2026-12-27
 

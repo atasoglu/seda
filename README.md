@@ -64,12 +64,21 @@ seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in
 
 `sedalib.live` runs the same model on your own machine or server. Here the Talker and the Reasoner start at the same moment and share batches; in the browser the Reasoner starts slightly later.
 
-> **Early preview.** The Python version needs native engine libraries (a patched llama.cpp and the speech engines) that are not published yet, and it is not in the PyPI release. Until then, use the browser version. The examples show the API with `native` pointing to those libraries.
+You need Windows or Linux (Ubuntu 22.04, Debian 12 or newer) on x86-64, Python 3.11 or newer, and an NVIDIA graphics card with a current driver. The engine is built for GeForce 10 series and newer; we tested it on an RTX 5070. With the default settings the model takes about 2.1 GB of graphics memory and 3.5 GB of RAM.
+
+```bash
+pip install "sedalib[live]"  # about 1.3 GB on disk, mostly NVIDIA's CUDA libraries
+python -m sedalib.demo.live  # the same page as the browser version, on http://127.0.0.1:7860
+```
+
+The first start downloads the model (3.8 GB) and the engine, a [patched llama.cpp](https://github.com/atasoglu/seda/tree/main/native) with our speech engines. On Windows you also need the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most computers already have.
+
+From Python, with text:
 
 ```python
 from sedalib.live import LiveModel
 
-model = LiveModel.from_pretrained(native="path/to/engine")
+model = LiveModel.from_pretrained()
 for event in model.reply("Bir saat kaç saniyedir?"):
     if event.kind in ("talker", "answer"):
         print(event.kind, event.text)
@@ -77,13 +86,7 @@ for event in model.reply("Bir saat kaç saniyedir?"):
 # answer Bir saat 3600 saniyedir.
 ```
 
-The demo has the same page as the browser version, on http://127.0.0.1:7860:
-
-```bash
-SEDA_LIVE_NATIVE=path/to/engine python -m sedalib.demo.live
-```
-
-It also serves a subset of the OpenAI Realtime API, so OpenAI's own libraries can talk to it:
+The demo also serves a subset of the OpenAI Realtime API, so OpenAI's own libraries can talk to it (`pip install "openai[realtime]"`):
 
 ```python
 import asyncio
@@ -112,7 +115,12 @@ async def main():
 asyncio.run(main())
 ```
 
-Speech works the same way, as 24 kHz PCM. Tools are not supported. The server does not check API keys, so do not expose it to the internet.
+Speech works the same way, as 24 kHz PCM.
+
+- **Keep it local.** The server listens on 127.0.0.1 and does not check API keys. Do not expose it to the internet.
+- **Realtime is a subset.** Tools, `semantic_vad`, G.711 and WebRTC are not supported and return an error. `seda_role` and the optional `seda.reasoning.*` events are our additions.
+- **Short words.** While the assistant speaks, words shorter than about 0.3 s do not interrupt it, except stop words such as "dur".
+- **It can be wrong.** The model is small. Check facts that matter.
 
 ## Installation
 

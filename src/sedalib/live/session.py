@@ -76,7 +76,9 @@ class LiveAssistant:
         revision: str | None = None,
     ) -> "LiveAssistant":
         files = [*_FILES, "asr/*", "formatter/*", "tts/*", "vad/*"]
-        return cls(download(repo_id, revision=revision, files=files), native)
+        assistant = cls(download(repo_id, revision=revision, files=files), native)
+        assistant.model.hub = repo_id, revision
+        return assistant
 
 
 class LiveSession:

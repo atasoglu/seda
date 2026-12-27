@@ -168,3 +168,22 @@ def test_only_a_spoken_question_can_be_continued(given, joined):
 )
 def test_unclear_interruption(text, expected):
     assert is_unclear_interruption(text) is expected
+
+
+def test_image_encoder_comes_from_the_hub(monkeypatch, tmp_path):
+    asked = []
+
+    def download(repo_id, *, revision, files):
+        asked.append((repo_id, revision, files))
+        (tmp_path / files[0]).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / files[0]).write_bytes(b"")
+        return tmp_path
+
+    monkeypatch.setattr("sedalib.live.download", download)
+    m = LiveModel.__new__(LiveModel)
+    m._loading, m.path, m.hub = threading.Lock(), tmp_path, ("a/b", "main")
+    m.engine = SimpleNamespace(load_vision=lambda path, tokens: "<image>")
+    m.load_vision()
+    m.load_vision()
+    assert m.marker == "<image>"
+    assert [a[:2] for a in asked] == [("a/b", "main")]
