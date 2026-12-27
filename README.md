@@ -10,13 +10,42 @@
 
 Lightweight, low-latency Turkish speech models for real-time applications.
 
-Seda aims to provide models that are small enough to run on a CPU, fast enough for live audio, accurate enough for production, and available for commercial use. `sedalib` is the Python package for running them. It ships streaming speech recognition (STT) on top of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and speech synthesis (TTS) with onnxruntime.
+Seda aims to provide models that are small enough to run on a CPU (and low-cost GPUs), fast enough for live audio, accurate enough for production, and available for commercial use. `sedalib` is the Python package for running them. It ships streaming speech recognition (STT) on top of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and speech synthesis (TTS) with onnxruntime.
+
+## Contents
+
+- [Models](https://github.com/atasoglu/seda#models)
+- [New: seda-live-v1](https://github.com/atasoglu/seda#new-seda-live-v1)
+- [Installation](https://github.com/atasoglu/seda#installation)
+- [Quick start](https://github.com/atasoglu/seda#quick-start)
+- [Streaming](https://github.com/atasoglu/seda#streaming)
+- [Keywords](https://github.com/atasoglu/seda#keywords)
+- [Modes](https://github.com/atasoglu/seda#modes)
+- [Options](https://github.com/atasoglu/seda#options)
+- [Speech synthesis](https://github.com/atasoglu/seda#speech-synthesis)
+- [Demo](https://github.com/atasoglu/seda#demo)
+- [Development](https://github.com/atasoglu/seda#development)
+- [License](https://github.com/atasoglu/seda#license)
+
+## Models
+
+| Model | Task | Architecture | Params |
+| --- | --- | --- | --- |
+| [seda-live-v1](https://huggingface.co/atasoglu/seda-live-v1) | Speech to speech | Gemma 4 E2B with a Talker LoRA + seda-v0.2 + EMA Lightning | – |
+| [seda-v0.2](https://huggingface.co/atasoglu/seda-v0.2) | Streaming STT | Zipformer2 transducer + second pass | 66.1M |
+| [seda-v0.2-tiny](https://huggingface.co/atasoglu/seda-v0.2-tiny) | Streaming STT | Zipformer2 transducer + second pass | 4.5M |
+| [seda-v0.1](https://huggingface.co/atasoglu/seda-v0.1) | Streaming STT | Zipformer2 transducer | 66.1M |
+| [seda-tts-v0.1](https://huggingface.co/atasoglu/seda-tts-v0.1) | TTS | VITS + BERT | 19.1M + 29.3M |
+
+Accuracy on different kinds of audio is on the model cards. seda-v0.2-tiny is distilled from seda-v0.2 for slow CPUs, phones and the browser: its acoustic model is 7 MB, and it runs every mode with the same options (`Recognizer.from_pretrained("atasoglu/seda-v0.2-tiny")`).
+
+seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in a whisper (4). It starts speaking 80–150 ms after it gets the text and runs about 4.5× faster than real time on one CPU thread. See [Speech synthesis](#speech-synthesis) and the [model card](https://huggingface.co/atasoglu/seda-tts-v0.1) for samples.
 
 ## New: seda-live-v1
 
 **A Turkish speech-to-speech model that thinks while it speaks.** You talk, and it usually starts to answer in under a second. While it is already talking, it works out the full answer.
 
-**[Try it in your browser](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)** · [Model](https://huggingface.co/atasoglu/seda-live-v1) · [Browser code](web) · [Python code](src/sedalib/live)
+**[Try it in your browser](https://huggingface.co/spaces/atasoglu/seda-live-v1-webgpu)** · [Model](https://huggingface.co/atasoglu/seda-live-v1) · [Browser code](https://github.com/atasoglu/seda/tree/main/web) · [Python code](https://github.com/atasoglu/seda/tree/main/src/sedalib/live)
 
 - **One model, three roles.** A single 4-bit Gemma 4 E2B talks (Talker), thinks (Reasoner) and chats (Chat).
 - **Private.** Everything runs on your own device. Your voice never leaves it.
@@ -75,19 +104,6 @@ asyncio.run(main())
 ```
 
 Speech works the same way, as 24 kHz PCM. Tools are not supported. The server does not check API keys, so do not expose it to the internet.
-
-## Models
-
-| Model | Task | Architecture | Params |
-| --- | --- | --- | --- |
-| [seda-v0.2](https://huggingface.co/atasoglu/seda-v0.2) | Streaming STT | Zipformer2 transducer + second pass | 66.1M |
-| [seda-v0.2-tiny](https://huggingface.co/atasoglu/seda-v0.2-tiny) | Streaming STT | Zipformer2 transducer + second pass | 4.5M |
-| [seda-v0.1](https://huggingface.co/atasoglu/seda-v0.1) | Streaming STT | Zipformer2 transducer | 66.1M |
-| [seda-tts-v0.1](https://huggingface.co/atasoglu/seda-tts-v0.1) | TTS | VITS + BERT | 19.1M + 29.3M |
-
-Accuracy on different kinds of audio is on the model cards. seda-v0.2-tiny is distilled from seda-v0.2 for slow CPUs, phones and the browser: its acoustic model is 7 MB, and it runs every mode with the same options (`Recognizer.from_pretrained("atasoglu/seda-v0.2-tiny")`).
-
-seda-tts-v0.1 speaks Turkish in one synthetic voice, normally (8 emotions) or in a whisper (4). It starts speaking 80–150 ms after it gets the text and runs about 4.5× faster than real time on one CPU thread. See [Speech synthesis](#speech-synthesis) and the [model card](https://huggingface.co/atasoglu/seda-tts-v0.1) for samples.
 
 ## Installation
 

@@ -1849,6 +1849,15 @@ format = [
     { name = "onnxruntime", version = "1.31.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "tokenizers" },
 ]
+live = [
+    { name = "normalizer-tr", marker = "python_full_version >= '3.11'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "onnxruntime", version = "1.31.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "tokenizers" },
+]
 tts = [
     { name = "normalizer-tr", marker = "python_full_version >= '3.11'" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1873,21 +1882,26 @@ examples = [
 requires-dist = [
     { name = "gradio", marker = "extra == 'demo'", specifier = ">=6.29.1" },
     { name = "huggingface-hub", specifier = ">=2.1.1" },
+    { name = "normalizer-tr", marker = "python_full_version >= '3.11' and extra == 'live'", specifier = ">=0.8" },
     { name = "normalizer-tr", marker = "python_full_version >= '3.11' and extra == 'tts'", specifier = ">=0.8" },
+    { name = "numpy", marker = "extra == 'live'", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'tts'", specifier = ">=1.24" },
     { name = "onnxruntime", marker = "python_full_version >= '3.11' and extra == 'demo'", specifier = ">=1.20" },
     { name = "onnxruntime", marker = "python_full_version >= '3.11' and extra == 'format'", specifier = ">=1.20" },
+    { name = "onnxruntime", marker = "python_full_version >= '3.11' and extra == 'live'", specifier = ">=1.20" },
     { name = "onnxruntime", marker = "python_full_version >= '3.11' and extra == 'tts'", specifier = ">=1.20" },
     { name = "onnxruntime", marker = "python_full_version < '3.11' and extra == 'demo'", specifier = ">=1.20,<1.24" },
     { name = "onnxruntime", marker = "python_full_version < '3.11' and extra == 'format'", specifier = ">=1.20,<1.24" },
+    { name = "onnxruntime", marker = "python_full_version < '3.11' and extra == 'live'", specifier = ">=1.20,<1.24" },
     { name = "onnxruntime", marker = "python_full_version < '3.11' and extra == 'tts'", specifier = ">=1.20,<1.24" },
     { name = "sherpa-onnx", specifier = ">=1.13.8" },
     { name = "sherpa-onnx-core", specifier = ">=1.13.8" },
     { name = "tokenizers", marker = "extra == 'demo'", specifier = ">=0.20" },
     { name = "tokenizers", marker = "extra == 'format'", specifier = ">=0.20" },
+    { name = "tokenizers", marker = "extra == 'live'", specifier = ">=0.20" },
     { name = "tokenizers", marker = "extra == 'tts'", specifier = ">=0.20" },
 ]
-provides-extras = ["demo", "format", "tts"]
+provides-extras = ["demo", "format", "live", "tts"]
 
 [package.metadata.requires-dev]
 dev = [

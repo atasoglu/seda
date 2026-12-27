@@ -28,6 +28,9 @@ tts = [
     "tokenizers>=0.20",
     "normalizer-tr>=0.8 ; python_full_version >= '3.11'",
 ]
+live = [
+    "sedalib[tts]",
+]
 format = [
     "onnxruntime>=1.20 ; python_full_version >= '3.11'",
     "onnxruntime>=1.20,<1.24 ; python_full_version < '3.11'",

@@ -53,8 +53,8 @@ def build(assistant: LiveAssistant) -> Server:
         @server.get("/openai")
         def openai_page():
             html = (PAGE / "index.html").read_text(encoding="utf-8")
-            note = "Bu sayfa sunucuya OpenAI SDK ile bağlanır. Sesiniz kaydedilmez."
-            old = "Sesiniz işlenmek için sunucuya gider, kaydedilmez."
+            old = "Sesiniz sunucu tarafında işlenerek cevap üretilir."
+            note = f"Bu sayfa sunucuya OpenAI SDK ile bağlanır. {old}"
             html = html.replace(f"<strong>{old}</strong>", f"<strong>{note}</strong>")
             return HTMLResponse(
                 html.replace("<meta charset", OPENAI_PAGE + "<meta charset", 1)
