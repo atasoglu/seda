@@ -1,12 +1,14 @@
 """Live model: rules and the order of a turn, with a stand-in for the engine."""
 
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sedalib.live import LiveModel
 from sedalib.live.detector import TurnDetector
+from sedalib.live.session import LiveSession
 from sedalib.live.text import is_small_talk, is_stop, split_sentences, tidy
 
 
@@ -125,3 +127,21 @@ def test_interruption_needs_clear_speech():
 )
 def test_stop_words(text, expected):
     assert is_stop(text) is expected
+
+
+@pytest.mark.parametrize(("given", "joined"), [(None, True), (("Soru?", None), False)])
+def test_only_a_spoken_question_can_be_continued(given, joined):
+    turn = SimpleNamespace(
+        heard=threading.Event(),
+        heard_answer=lambda: "",
+        raw="Soru?",
+        text="Soru?",
+        image=None,
+        stopped=False,
+        cut_after=0.5,
+        given=given,
+    )
+    turn.heard.set()
+    session = SimpleNamespace(turn=turn, history=[], pending="")
+    history, pending, _ = LiveSession.context(session)
+    assert (pending, len(history)) == (("Soru?", 0) if joined else ("", 1))

@@ -329,6 +329,7 @@ class LiveSession:
         if (
             not said
             and not t.stopped
+            and not t.given  # sent as a whole question, so it is not half a sentence
             and t.cut_after is not None
             and t.cut_after < _CONTINUE
         ):
