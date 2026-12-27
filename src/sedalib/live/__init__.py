@@ -101,10 +101,11 @@ class LiveModel:
             + "<|turn>knowledge\n<sil><turn|>\n<|turn>model\n"
         )
 
-    def _reasoner_prompt(self, history, text):
+    def _reasoner_prompt(self, history, text, instructions=""):
         c = self.config["reasoner"]
+        system = f"{c['system_prompt']}\n{instructions}"
         return (
-            _turn("system", c["system_prompt"], "<|think|>\n")
+            _turn("system", system, "<|think|>\n")
             + _chat(history[-_REASONER_HISTORY:])
             + _turn("user", text)
             + "<|turn>model\n"
@@ -133,10 +134,12 @@ class LiveModel:
         text: str,
         history: Sequence[tuple[str, str]] = (),
         *,
+        instructions: str = "",
         seed: int = 0,
         stop: threading.Event | None = None,
     ) -> Iterator[Event]:
-        """Answer one utterance. ``history`` holds (user, assistant) pairs; set ``stop`` to end early.
+        """Answer one utterance. ``history`` holds (user, assistant) pairs; ``instructions`` are added to the
+        Reasoner's system prompt only; set ``stop`` to end early.
 
         The Talker and the Reasoner start together, before the router has decided: for small talk both are dropped.
         """
@@ -190,7 +193,8 @@ class LiveModel:
                 events.put(Event("talker", tidy(said), now()))
 
         def reasoner():
-            self._reason(history, text, seed, stopped, now, marks, events)
+            prompt = self._reasoner_prompt(history, text, instructions)
+            self._reason(prompt, seed, stopped, now, marks, events)
 
         threads = [
             threading.Thread(target=run, args=(w,), daemon=True)
@@ -257,9 +261,9 @@ class LiveModel:
         if rest.strip():
             yield Event("answer", tidy(rest), now(), {"by": "chat"})
 
-    def _reason(self, history, text, seed, stopped, now, marks, events) -> None:
+    def _reason(self, prompt, seed, stopped, now, marks, events) -> None:
         c = self.config["reasoner"]
-        prompt, limit = self._reasoner_prompt(history, text), c["max_thinking_tokens"]
+        limit = c["max_thinking_tokens"]
         options = {
             "temperature": c["sampling"]["temperature"],
             "seed": seed,

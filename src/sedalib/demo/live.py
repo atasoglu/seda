@@ -3,7 +3,7 @@
     python -m sedalib.demo.live
 
 ``SEDA_LIVE_NATIVE`` is the folder of the engine libraries; ``SEDA_LIVE_MODEL`` a local model folder (default: the Hub).
-The microphone is sent to this server and is not stored.
+The microphone is sent to this server and is not stored. OpenAI's libraries can connect to ``/v1/realtime``.
 """
 
 import asyncio
@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from gradio import Server
 
+from sedalib.live.realtime import RealtimeConnection
 from sedalib.live.session import LiveAssistant, LiveSession
 
 PAGE = Path(__file__).parent / "live_page"
@@ -82,6 +83,34 @@ def build(assistant: LiveAssistant) -> Server:
         finally:
             sender.cancel()
             await asyncio.to_thread(session.close)
+
+    @server.websocket("/v1/realtime")
+    async def realtime(socket: WebSocket):
+        await socket.accept(
+            subprotocol="realtime"
+            if "realtime" in socket.scope.get("subprotocols", [])
+            else None
+        )
+        loop, out = asyncio.get_running_loop(), asyncio.Queue()
+
+        def send(event):
+            loop.call_soon_threadsafe(out.put_nowait, event)
+
+        async def forward():
+            while True:
+                await socket.send_json(await out.get())
+
+        connection = await asyncio.to_thread(RealtimeConnection, assistant, send)
+        sender = asyncio.create_task(forward())
+        try:
+            while True:
+                event = await socket.receive_json()
+                await asyncio.to_thread(connection.handle, event)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sender.cancel()
+            await asyncio.to_thread(connection.close)
 
     return server
 

@@ -87,6 +87,8 @@ class LiveSession:
         self.candidate: Turn | None = None
         self._confirming: Turn | None = None
         self._number = 0
+        self.spoken = True  # False: text only, no sound is made
+        self.instructions = ""  # added to the Reasoner's system prompt
 
     # --- what the user does
     def push(self, samples: np.ndarray) -> None:
@@ -96,6 +98,21 @@ class LiveSession:
             frame = x[i : i + FRAME].astype(np.float32)
             self.detector.push(frame, at, self._probability(frame), self.busy)
         self._left = x[len(x) // FRAME * FRAME :]
+
+    def ask(self, text: str = "", samples: np.ndarray | None = None) -> None:
+        """Answer a written question or a finished recording (16 kHz) at once, without the detector."""
+        self._drop()
+        if self.turn:
+            self.turn.cancel()
+        turn = Turn(self, self._number + 1, [], 1.0, given=(text, samples))
+        self._confirming = turn
+        turn.start()
+        self._control.submit(self._confirm, turn)
+
+    def heard(self, turn: int, seconds: float) -> None:
+        """The player reports how much of a turn's sound was heard, instead of the server's estimate."""
+        if self.turn and self.turn.number == turn:
+            self.turn.heard_seconds = seconds
 
     def mute(self) -> None:
         self._drop()
@@ -214,12 +231,16 @@ class LiveSession:
         turn.heard.wait(2)
         if turn.cancelled:
             return
-        if is_not_speech(turn.raw, turn.score):
+        if turn.given:
+            silent = not turn.raw
+        else:
+            silent = is_not_speech(turn.raw, turn.score)
+        if silent:
             turn.cancel()
             self.emit("not_speech")
             return
         old = self.turn
-        recent = old and (
+        recent = not turn.given and old and (
             self._interrupting
             or old.stopped
             or time.perf_counter() - old.sound_until < 2
@@ -271,7 +292,9 @@ class LiveSession:
 class Turn:
     """Prepared while the user may still go on; nothing is heard before ``release``."""
 
-    def __init__(self, session: LiveSession, number: int, rest, score: float):
+    def __init__(self, session, number: int, rest, score: float, given=None):
+        self.given = given  # (text, samples) instead of the microphone
+        self.heard_seconds: float | None = None
         self.s, self.number, self.rest, self.score = session, number, rest, score
         self.raw = self.own = self.text = self.pending = ""
         self.history: list = []
@@ -322,6 +345,13 @@ class Turn:
 
     def _listen(self) -> bool:
         def finish():
+            if self.given:
+                text, samples = self.given
+                if samples is None:
+                    return text
+                stream = self.s.a.recognizer.stream()
+                stream.feed(samples)
+                return stream.finish()
             stream = self.s._stream.copy()
             if self.rest:
                 stream.feed(np.concatenate(self.rest))
@@ -329,7 +359,10 @@ class Turn:
 
         try:
             self.raw = self.s._ears.submit(finish).result()
-            self.own = self.s.a.written(self.raw) if self.raw else ""
+            typed = self.given and self.given[1] is None
+            self.own = (
+                self.s.a.written(self.raw) if self.raw and not typed else self.raw
+            )
             self.history, self.pending = self.s.context()
             joined = f"{self.pending} {self.raw}" if self.pending else ""
             self.text = (
@@ -343,7 +376,11 @@ class Turn:
     def _answer(self) -> None:
         if self._listen():
             for e in self.s.a.model.reply(
-                self.text, self.history, seed=self.number, stop=self._cancel
+                self.text,
+                self.history,
+                instructions=self.s.instructions,
+                seed=self.number,
+                stop=self._cancel,
             ):
                 if e.kind == "route":
                     self._mark("route")
@@ -377,6 +414,10 @@ class Turn:
                 "whole": False,
             }
             self.parts.append(part)
+            if not self.s.spoken:
+                part["whole"] = True
+                self._show("written", part=part)
+                continue
             for x in self.s.a.voice.stream(text, stopped=self._cancel.is_set):
                 self._mark("audio")
                 part["samples"] += len(x)
@@ -406,6 +447,13 @@ class Turn:
     def _send(self, name: str, **d) -> None:
         if self.cancelled:
             return
+        if name == "written":
+            shown = {k: d["part"][k] for k in ("text", "kind", "source")}
+            number = d["part"]["number"]
+            self.s.emit(
+                "say", turn=self.number, part=number, times=self.times(), **shown
+            )
+            return
         if name != "audio":
             self.s.emit(name, turn=self.number, **d)
             return
@@ -430,8 +478,16 @@ class Turn:
         )
 
     def heard_answer(self) -> str:
-        """The part of the answer that has been played, by the server's clock."""
+        """The part of the answer that has been played: as reported by ``heard``, else by the server's clock."""
         out, now = [], self.cut_at or time.perf_counter()
+        if not self.s.spoken:
+            return " ".join(p["text"] for p in self.parts if p["kind"] == "answer")
+        if self.heard_seconds is not None and self.parts:  # sound was played in one go
+            begin, now = 0.0, self.heard_seconds
+            for p in self.parts:
+                if "start" in p:
+                    p["start"] = begin
+                    begin += p["samples"] / Voice.SAMPLE_RATE
         for p in self.parts:
             if p["kind"] != "answer" or not p["samples"] or "start" not in p:
                 continue
