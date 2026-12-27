@@ -195,7 +195,7 @@ class LiveSession:
         def run():
             try:
                 work(*args)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 self.emit("error", message=f"{type(e).__name__}: {e}")
 
         pool.submit(run)
@@ -228,11 +228,7 @@ class LiveSession:
             def peek():
                 try:
                     text = self._stream.copy().finish()
-                    if (
-                        text
-                        and utterance == self._utterance
-                        and self.detector.speaking
-                    ):
+                    if text and utterance == self._utterance and self.detector.speaking:
                         self.emit("partial", text=text)
                 finally:
                     self._peeking = False
@@ -291,10 +287,14 @@ class LiveSession:
             self.emit("not_speech")
             return
         old = self.turn
-        recent = not turn.given and old and (
-            self._interrupting
-            or old.stopped
-            or time.perf_counter() - old.sound_until < 2
+        recent = (
+            not turn.given
+            and old
+            and (
+                self._interrupting
+                or old.stopped
+                or time.perf_counter() - old.sound_until < 2
+            )
         )
         if recent and (
             is_stop(turn.raw)
@@ -343,7 +343,11 @@ class LiveSession:
             and t.cut_after is not None
             and t.cut_after < _CONTINUE
         ):
-            return self.history, question, t.image  # the next words continue the sentence
+            return (
+                self.history,
+                question,
+                t.image,
+            )  # the next words continue the sentence
         turn = (t.text or question or "(anlaşılamadı)", said or "…", t.image)
         return [*self.history, turn], "", None
 
@@ -388,7 +392,7 @@ class Turn:
     def _run(self, work) -> None:
         try:
             work()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             if not self.cancelled:
                 self.cancel()
                 self.s.emit("error", message=f"{type(e).__name__}: {e}")
@@ -427,9 +431,7 @@ class Turn:
             self.history, self.pending, image = self.s.context()
             self.image = self.s.image or image
             joined = f"{self.pending} {self.raw}" if self.pending else ""
-            self.text = (
-                self.s.a.written(joined) if joined and self.raw else self.own
-            )
+            self.text = self.s.a.written(joined) if joined and self.raw else self.own
             self._mark("text")
         finally:
             self.heard.set()

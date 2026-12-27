@@ -104,7 +104,7 @@ def build(assistant: LiveAssistant) -> Server:
                     if not data:
                         return
                 emit(d["op"], ok=True)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 emit(d["op"], ok=False, message=str(e))
 
         emit("ready")

@@ -43,9 +43,7 @@ class SpeechRecognizer:
         self._lm = self._lib.seda_dil(str(lm).encode())
         if not (self._model and self._lm):
             raise EngineError("could not load the recognizer")
-        self._tokens = [
-            self._lib.seda_soz(self._model, i).decode() for i in range(500)
-        ]
+        self._tokens = [self._lib.seda_soz(self._model, i).decode() for i in range(500)]
 
     def stream(self) -> "SpeechStream":
         return SpeechStream(self, self._lib.seda_ac(self._model, 0, 4, self._lm))
@@ -262,7 +260,7 @@ class Voice:
             return self._normalizer.normalize(
                 text, ambiguity_policy="fallback"
             ).normalized_text
-        except Exception as e:  # keep the words rather than lose the sentence
+        except Exception as e:  # keep the words rather than lose the sentence  # noqa: BLE001
             words = text.split()
             if getattr(e, "code", None) != "limit_exceeded" or len(words) < 2:
                 return text
@@ -274,9 +272,7 @@ class Voice:
         """The text as the model reads it: numbers and symbols in words, its own alphabet."""
         text = _UNSAFE.sub(" ", fix_numbers(text)).strip()
         out = []
-        for ch in (
-            self._spoken(text).translate(_TYPOGRAPHY).lower() if text else ""
-        ):
+        for ch in self._spoken(text).translate(_TYPOGRAPHY).lower() if text else "":
             if ch not in "çğıöşü":
                 ch = "".join(
                     c

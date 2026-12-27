@@ -163,9 +163,12 @@ class RealtimeConnection:
                 old[key] = {"reasoning": bool((value or {}).get("reasoning"))}
             elif key == "voice" and isinstance(value, str):
                 pass  # there is one voice; the answer shows its name
-            elif key == "instructions" and isinstance(value, str):
-                old[key] = value
-            elif key == "output_modalities" and value in (["audio"], ["text"]):
+            elif (
+                key == "instructions"
+                and isinstance(value, str)
+                or key == "output_modalities"
+                and value in (["audio"], ["text"])
+            ):
                 old[key] = value
             elif key in ("audio", "input", "output") and isinstance(value, dict):
                 self._merge(old[key], value, here)

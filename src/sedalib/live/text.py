@@ -50,9 +50,26 @@ _COURTESY = {
     "approval": "tamam|tamamdır|anladım|peki|olur|güzel|çok güzel|çok iyi|süper|harika|yeterli|"
     "bu kadar yeterli|baya iyi|bayağı iyi",
 }
-_FILLERS = set(
-    "ya ee e ıı ı eee hmm canım seda seninle gayet valla vallahi çok işte o zaman iyi".split()
-)
+_FILLERS = {
+    "ya",
+    "ee",
+    "e",
+    "ıı",
+    "ı",
+    "eee",
+    "hmm",
+    "canım",
+    "seda",
+    "seninle",
+    "gayet",
+    "valla",
+    "vallahi",
+    "çok",
+    "işte",
+    "o",
+    "zaman",
+    "iyi",
+}
 
 
 def _plain(text: str) -> list[str]:
@@ -103,12 +120,40 @@ def is_small_talk(text: str, previous: str = "") -> bool:
     return bool(kinds) and not (kinds == {"approval"} and asked)
 
 
-_STOP = set(
-    "dur durdur durun dursana sus susun sussana yeter kes bekle bekleyin".split()
-)
-_AROUND = set(
-    "tamam tamamdır lütfen artık bir dakika saniye hadi ya şimdi seda hop hey ok peki orada burada az biraz".split()
-)
+_STOP = {
+    "dur",
+    "durdur",
+    "durun",
+    "dursana",
+    "sus",
+    "susun",
+    "sussana",
+    "yeter",
+    "kes",
+    "bekle",
+    "bekleyin",
+}
+_AROUND = {
+    "tamam",
+    "tamamdır",
+    "lütfen",
+    "artık",
+    "bir",
+    "dakika",
+    "saniye",
+    "hadi",
+    "ya",
+    "şimdi",
+    "seda",
+    "hop",
+    "hey",
+    "ok",
+    "peki",
+    "orada",
+    "burada",
+    "az",
+    "biraz",
+}
 _WAIT = {
     "bir dakika",
     "bir saniye",
@@ -118,11 +163,48 @@ _WAIT = {
     "bir dakika lütfen",
     "bir saniye lütfen",
 }
-_SHORT = set("""
-    evet hayır yok var dur durun sus bekle yeter tamam tamamdır olur olmaz peki neden niye niçin
-    nasıl anladım başka devam kapat merhaba selam teşekkürler sağol lütfen doğru yanlış aynen harika
-    güzel süper günaydın hoşçakal görüşürüz efendim kim ne nerede
-""".split())
+_SHORT = {
+    "evet",
+    "hayır",
+    "yok",
+    "var",
+    "dur",
+    "durun",
+    "sus",
+    "bekle",
+    "yeter",
+    "tamam",
+    "tamamdır",
+    "olur",
+    "olmaz",
+    "peki",
+    "neden",
+    "niye",
+    "niçin",
+    "nasıl",
+    "anladım",
+    "başka",
+    "devam",
+    "kapat",
+    "merhaba",
+    "selam",
+    "teşekkürler",
+    "sağol",
+    "lütfen",
+    "doğru",
+    "yanlış",
+    "aynen",
+    "harika",
+    "güzel",
+    "süper",
+    "günaydın",
+    "hoşçakal",
+    "görüşürüz",
+    "efendim",
+    "kim",
+    "ne",
+    "nerede",
+}
 
 
 def is_stop(text: str) -> bool:
@@ -144,10 +226,46 @@ def is_stop_remainder(text: str) -> bool:
 _KNOWN = (
     _SHORT
     | set(words(" ".join(_COURTESY.values())))
-    | set(
-        "kaç kaçta kaça hangi hangisi nereye nereden nerden nerde nedir kimin kimi kime mi mı on iki üç beş altı "
-        "yedi dokuz otuz kırk elli yüz bin ay yıl gün su at ev iş aç kız durum sonsuz".split()
-    )
+    | {
+        "kaç",
+        "kaçta",
+        "kaça",
+        "hangi",
+        "hangisi",
+        "nereye",
+        "nereden",
+        "nerden",
+        "nerde",
+        "nedir",
+        "kimin",
+        "kimi",
+        "kime",
+        "mi",
+        "mı",
+        "on",
+        "iki",
+        "üç",
+        "beş",
+        "altı",
+        "yedi",
+        "dokuz",
+        "otuz",
+        "kırk",
+        "elli",
+        "yüz",
+        "bin",
+        "ay",
+        "yıl",
+        "gün",
+        "su",
+        "at",
+        "ev",
+        "iş",
+        "aç",
+        "kız",
+        "durum",
+        "sonsuz",
+    }
 )
 _LIKE_STOP = re.compile(r"^.{1,3}$|sus|[st]uzu?$|sız$|^dur|dur$|kes")
 

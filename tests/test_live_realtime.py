@@ -112,9 +112,7 @@ def test_talker_and_answer_are_items_of_their_own(connection):
     s.emit("user", turn=1, text="Soru?", image=False)
     second = np.zeros(48000, np.float32)
     for part, source in enumerate(["talker", "reasoner", "reasoner"]):
-        s.emit(
-            "say", turn=1, part=part, text="Söz.", kind="", source=source, times={}
-        )
+        s.emit("say", turn=1, part=part, text="Söz.", kind="", source=source, times={})
         s.emit("audio", turn=1, part=part, samples=second)
     s.emit("done", turn=1, times={})
     done = connection.sent[-1]["response"]

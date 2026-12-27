@@ -203,7 +203,7 @@ class LiveModel:
         def run(work):
             try:
                 work()
-            except Exception as e:  # reaches the caller through the queue
+            except Exception as e:  # reaches the caller through the queue  # noqa: BLE001
                 events.put(e)
             finally:
                 events.put(None)
@@ -329,9 +329,7 @@ class LiveModel:
         def close():
             state["open"] = False
             marks["thought"] = now()
-            events.put(
-                Event("thought", state["thought"].strip(), now(), {"end": True})
-            )
+            events.put(Event("thought", state["thought"].strip(), now(), {"end": True}))
 
         marks["reasoner_start"] = now()
         if image:
