@@ -116,7 +116,7 @@ def test_interruption_needs_clear_speech():
     frames(d, [0.9] * 4 + [0.0] * 14, busy=True)
     assert [n for n, _ in seen] == ["duck", "brief", "duck"]
     frames(d, [0.95] * 12, busy=True)
-    assert seen[-1][0] == "start" and seen[-1][1]["interrupting"]
+    assert [i["interrupting"] for n, i in seen if n == "start"] == [True]
 
 
 @pytest.mark.parametrize(
