@@ -4,7 +4,7 @@ sedalib downloads these libraries for Windows and Linux (x86-64, glibc 2.27 or n
 
 | Library | What it is | Source | License |
 | --- | --- | --- | --- |
-| `llama`, `mtmd`, `ggml*` | [llama.cpp](https://github.com/ggml-org/llama.cpp) b1b770d with `llama.cpp.patch` (a LoRA scale per sequence; cells of the sliding window that sequences share are used again once all of them have moved on) | llama.cpp | MIT |
+| `llama`, `mtmd`, `ggml*` | [llama.cpp](https://github.com/ggml-org/llama.cpp) b1b770d with `llama.cpp.patch` (a LoRA scale per sequence; cells of the sliding window that sequences share are used again once all of them have moved on) and `llama.cpp-gemma4-prompt.patch` (faster prompts) | llama.cpp | MIT |
 | `tb` | One Gemma, one context, shared batches, prompt cache | `tb.cpp` | Apache-2.0 |
 | `seda` | Speech recognition | `../web/native/seda.cpp` | Apache-2.0, encoder graph adapted from CrispASR (MIT) |
 | `ema` | Voice | `../web/native/ema.cpp` | Apache-2.0 |
@@ -19,6 +19,7 @@ You need CMake, Ninja, a C++17 compiler (GCC 11 for the Linux libraries, on Ubun
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && git -C llama.cpp checkout b1b770d90d94cad9e9ea5b993bdbc383a522fb28
 git -C llama.cpp apply "$PWD/native/llama.cpp.patch"
+git -C llama.cpp apply "$PWD/native/llama.cpp-gemma4-prompt.patch"
 
 cmake -S native -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA="$PWD/llama.cpp" -DSEDA_CUDA=ON
 cmake -S native -B build-avx512 -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA="$PWD/llama.cpp" -DSEDA_CPU=avx512
@@ -28,6 +29,16 @@ python native/pack.py build-cuda build-avx512 engine/win-x64  # or engine/linux-
 ```
 
 `engine/win-x64` is then the folder for `SEDA_LIVE_NATIVE`. The libraries that depend on the processor are in it twice, in `avx2` and `avx512`; sedalib picks one. `pack.py` also writes the checksums to `src/sedalib/live/engine.json`: raise `version` there when the libraries change, because a published version is never replaced. File names of the build machine end up in the libraries, so build in a neutral folder before you publish them.
+
+`llama.cpp-gemma4-prompt.patch` is llama.cpp's own commit [1848628](https://github.com/ggml-org/llama.cpp/pull/32342), unchanged. Drop it once the llama.cpp version above contains it. It touches only the graph of Gemma 4: the last 20 of the 35 layers keep nothing in memory, so they are computed only for the tokens whose output is needed.
+
+## Compare
+
+```bash
+python native/compare.py --new engine/win-x64  # against the published libraries
+```
+
+It plays the same questions to the old and the new libraries, with `embeddings_on_disk` off and on, and prints memory, start-up, speed, first sound and answer times, with a cold and a warm disk cache.
 
 ## Check
 

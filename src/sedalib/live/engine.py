@@ -127,12 +127,20 @@ def load_library(native: Path, name: str) -> C.CDLL:
 
 
 class Engine:
-    def __init__(self, native: Path, model: Path, adapter: Path):
+    def __init__(
+        self, native: Path, model: Path, adapter: Path, embeddings_on_disk: bool = False
+    ):
         native = Path(native).resolve()
         self._lib = load_library(native, "tb")
         for name, (result, arguments) in _FUNCTIONS.items():
             f = getattr(self._lib, name)
             f.restype, f.argtypes = result, arguments
+        if hasattr(self._lib, "tg_diskten"):
+            self._lib.tg_diskten(int(embeddings_on_disk))
+        elif embeddings_on_disk:
+            raise EngineError(
+                "These engine libraries cannot leave the embeddings on disk. Build newer ones."
+            )
         self._model = self._lib.tg_yukle(str(model).encode(), str(native).encode())
         self._check(self._model)
         self._check(self._lib.tg_lora(self._model, str(adapter).encode()) == 0)

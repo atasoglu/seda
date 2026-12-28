@@ -81,6 +81,8 @@ class LiveModel:
     """Talker (adapter on), Reasoner (thinking) and Chat (small talk) on one set of weights.
 
     ``native`` is the folder with the engine libraries. Without it they are downloaded from the Hugging Face Hub.
+    ``embeddings_on_disk`` keeps a table of 1.9 GB out of memory and reads its rows when they are needed, which may
+    slow the model down a little.
     """
 
     hub: tuple[str, str | None] | None = (
@@ -88,7 +90,13 @@ class LiveModel:
     )
     marker = ""  # stands for an image in a prompt; empty until images can be read
 
-    def __init__(self, model_dir: str | Path, native: str | Path | None = None):
+    def __init__(
+        self,
+        model_dir: str | Path,
+        native: str | Path | None = None,
+        *,
+        embeddings_on_disk: bool = False,
+    ):
         self._loading = threading.Lock()
         d = self.path = Path(model_dir)
         self.config = json.loads((d / "config.json").read_text(encoding="utf-8"))
@@ -97,7 +105,10 @@ class LiveModel:
         )
         head = _read_safetensors(d / "router" / "router.safetensors")
         self.engine = Engine(
-            Path(native or download_engine()), d / _GEMMA, d / _ADAPTER
+            Path(native or download_engine()),
+            d / _GEMMA,
+            d / _ADAPTER,
+            embeddings_on_disk,
         )
         self._plain = self.engine.group(8192, 2, kept=2)  # Reasoner, small talk
         self._talker = self.engine.group(
@@ -114,8 +125,10 @@ class LiveModel:
         *,
         native: str | Path | None = None,
         revision: str | None = None,
+        embeddings_on_disk: bool = False,
     ) -> "LiveModel":
-        model = cls(download(repo_id, revision=revision, files=_FILES), native)
+        path = download(repo_id, revision=revision, files=_FILES)
+        model = cls(path, native, embeddings_on_disk=embeddings_on_disk)
         model.hub = repo_id, revision
         return model
 
