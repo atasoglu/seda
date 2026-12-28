@@ -45,9 +45,15 @@ _SOURCES = {"talker": "talker", "reasoner": "reasoner", "chat": "small_talk"}
 class LiveAssistant:
     """The models, loaded once and shared by all sessions."""
 
-    def __init__(self, model_dir: str | Path, native: str | Path | None = None):
+    def __init__(
+        self,
+        model_dir: str | Path,
+        native: str | Path | None = None,
+        *,
+        embeddings_on_disk: bool = False,
+    ):
         d, native = Path(model_dir), Path(native or download_engine())
-        self.model = LiveModel(d, native)
+        self.model = LiveModel(d, native, embeddings_on_disk=embeddings_on_disk)
         c = self.config = self.model.config
         self.recognizer = SpeechRecognizer(
             native, d / c["asr"]["model"], d / c["asr"]["language_model"]
@@ -74,9 +80,11 @@ class LiveAssistant:
         *,
         native: str | Path | None = None,
         revision: str | None = None,
+        embeddings_on_disk: bool = False,
     ) -> "LiveAssistant":
         files = [*_FILES, "asr/*", "formatter/*", "tts/*", "vad/*"]
-        assistant = cls(download(repo_id, revision=revision, files=files), native)
+        path = download(repo_id, revision=revision, files=files)
+        assistant = cls(path, native, embeddings_on_disk=embeddings_on_disk)
         assistant.model.hub = repo_id, revision
         return assistant
 

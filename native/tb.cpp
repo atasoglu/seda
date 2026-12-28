@@ -178,9 +178,14 @@ void Baglam::dongu() {                                             // prepares t
 API int tg_parca(Gemma * g, int t, char * o, int n) { return llama_token_to_piece(g->v, t, o, n, 0, true); }   // token -> UTF-8 piece
 API const char * tg_hata() { return g_hata.c_str(); }
 API int tg_log(char * o, int n) { std::lock_guard<std::mutex> k(g_log_m); int u = (int) std::min((size_t) n - 1, g_log.size()); memcpy(o, g_log.data(), u); o[u] = 0; return (int) g_log.size(); }
+// call before tg_yukle. 1: the table of per-layer embeddings (1.9 GB) stays on disk, and a token reads one 7 KB row of it
+static bool g_diskten = false;
+API void tg_diskten(int acik) { g_diskten = acik != 0; }
 API Gemma * tg_yukle(const char * model, const char * backend_klasoru) {
     llama_log_set(log_cb, nullptr); mtmd_helper_log_set(log_cb, nullptr); ggml_backend_load_all_from_path(backend_klasoru); llama_backend_init();
-    auto mp = llama_model_default_params(); mp.n_gpu_layers = 99; auto * g = new Gemma; g->model = llama_model_load_from_file(model, mp);
+    auto mp = llama_model_default_params(); mp.n_gpu_layers = 99;
+    if (g_diskten) mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    auto * g = new Gemma; g->model = llama_model_load_from_file(model, mp);
     if (!g->model) { g_hata = "could not load the model"; delete g; return nullptr; }
     g->v = llama_model_get_vocab(g->model); return g;
 }

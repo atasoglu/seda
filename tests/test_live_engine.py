@@ -63,3 +63,23 @@ def test_no_engine_for_this_system(hub, monkeypatch):
     monkeypatch.setattr(engine.platform, "machine", lambda: "arm64")
     with pytest.raises(engine.EngineError, match="native"):
         engine.download_engine()
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_embeddings_on_disk(monkeypatch, newer):
+    """Libraries from before the setting work as before, and say so when it is asked for."""
+    asked = []
+    library = type("Library", (), {})()
+    for name in engine._FUNCTIONS:
+        setattr(library, name, lambda *a: 0)
+    library.tg_yukle = lambda *a: 1
+    if newer:
+        library.tg_diskten = asked.append
+    monkeypatch.setattr(engine, "load_library", lambda *a: library)
+    engine.Engine("native", "model", "adapter")
+    if newer:
+        engine.Engine("native", "model", "adapter", embeddings_on_disk=True)
+        assert asked == [0, 1]
+    else:
+        with pytest.raises(engine.EngineError, match="on disk"):
+            engine.Engine("native", "model", "adapter", embeddings_on_disk=True)

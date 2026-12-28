@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `embeddings_on_disk=True` for `LiveModel` and `LiveAssistant`: a table of 1.9 GB stays on disk and its rows are read when they are needed. Off by default, because it may slow the model down a little. Needs engine libraries newer than version 1.
+- `native/compare.py` compares two builds of the engine on the same spoken questions.
+
+### Changed
+
+- Engine libraries newer than version 1 read prompts faster: Gemma's last 20 layers are skipped for tokens whose output is not needed.
+
 ## [1.5.0] - 2026-12-28
 
 ### Added
