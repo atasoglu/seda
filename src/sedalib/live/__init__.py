@@ -81,8 +81,8 @@ class LiveModel:
     """Talker (adapter on), Reasoner (thinking) and Chat (small talk) on one set of weights.
 
     ``native`` is the folder with the engine libraries. Without it they are downloaded from the Hugging Face Hub.
-    ``embeddings_on_disk`` keeps a table of 1.9 GB out of memory and reads its rows when they are needed, which may
-    slow the model down a little.
+    ``embeddings_on_disk`` does not read a table of 1.9 GB ahead, only its rows when they are needed. This saves memory
+    on Linux; on Windows only the file cache of the system gets smaller. A slow disk may slow the model down.
     """
 
     hub: tuple[str, str | None] | None = (

@@ -6,15 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
-
-- `embeddings_on_disk=True` for `LiveModel` and `LiveAssistant`: a table of 1.9 GB stays on disk and its rows are read when they are needed. Off by default, because it may slow the model down a little. Needs engine libraries newer than version 1.
-- `native/compare.py` compares two builds of the engine on the same spoken questions.
-
-### Changed
-
-- Engine libraries newer than version 1 read prompts faster: Gemma's last 20 layers are skipped for tokens whose output is not needed.
-
 ## [1.5.0] - 2026-12-28
 
 ### Added
@@ -22,8 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Live model: `sedalib.live` runs [seda-live-v1](https://huggingface.co/atasoglu/seda-live-v1), a Turkish speech-to-speech model that thinks while it speaks, on an NVIDIA graphics card under Windows and Linux. One Gemma 4 E2B serves the Talker and the Reasoner, which start at the same time and share batches. `LiveModel.from_pretrained()` answers text (and images), `LiveSession` holds a spoken conversation. Needs the new `live` extra; the engine libraries are downloaded from the model's repository and checked against checksums in the package.
 - Live demo (`python -m sedalib.demo.live`): the page of the browser version with the models on the server, for speech and, optionally, images.
 - A subset of the OpenAI Realtime API in the live demo, at `/v1/realtime`: text, 24 kHz speech, server VAD, interruption with `conversation.item.truncate`, images. Unsupported settings return an error. There is no API key check, so keep the server on your own computer.
-- Prompt cache in the live engine: a prompt that begins like an earlier one is read only from where the two part, and the start of the newest conversation stays in memory for the Talker, the Reasoner and small talk. `LiveSession` reads the conversation while the user is still speaking (`LiveModel.prime()`), so only their words are left to read when they stop. The `done` event reports `prompt_read` and `prompt_reused` tokens. Takes 18 MB more of graphics memory.
-- The folder `native` holds the source of the engine libraries and the steps to build them.
+- Prompt cache in the live engine: a prompt that begins like an earlier one is read only from where the two part, and the start of the newest conversation stays in memory for the Talker, the Reasoner and small talk. `LiveSession` reads the conversation while the user is still speaking (`LiveModel.prime()`), so only their words are left to read when they stop. The `done` event reports `prompt_read` and `prompt_reused` tokens. The kept starts take about 20 MB of graphics memory.
+- The live engine computes the last 20 of Gemma's 35 layers only for the tokens whose output is needed (a commit of llama.cpp that our version does not have yet), so prompts are read faster.
+- `embeddings_on_disk=True` for `LiveModel` and `LiveAssistant`: a table of 1.9 GB is not read ahead when the model is loaded, only the rows that are needed. Off by default. On Linux a `LiveModel` then takes 1.2 GB of memory instead of 3.0 GB; on Windows its memory stays the same and only the file cache of the system gets smaller. We measured no difference in speed on an SSD.
+- The folder `native` holds the source of the engine libraries, the steps to build them, checks of the prompt cache (`native/check`) and a comparison of two builds on the same spoken questions (`native/compare.py`).
 
 ### Fixed
 
