@@ -78,6 +78,8 @@ npm run space    # the static Space in space/site/
 
 `npm start` downloads the models from the Hub. `MODELS=folder npm start` takes them from a local copy of the model repository.
 
+`/example/checkpoints.html` compares two numbers of context checkpoints (`LOAD` in [src/language-model.js](src/language-model.js)): memory of the page, tokens read and times over 18 turns.
+
 | Folder | Content |
 |---|---|
 | `src/` | the library |

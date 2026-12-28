@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>seda-live: context checkpoints</title>
+<style>body { font: 14px system-ui; margin: 2em; } td, th { padding: 2px 10px; text-align: right; border-bottom: 1px solid #ccc; }</style>
+<h1>Context checkpoints: 32 and 4</h1>
+<p>Runs the same conversation with each setting, in the order 32, 4, 4, 32, and loads the page again in between. Leave the tab in front. Uses the models that the page has already downloaded. Two runs with the same setting can differ in some words too: rounding depends on which requests share a step.</p>
+<p><label><input type="checkbox" id="vision"> with an image from turn 14 on</label> <button id="start">Start</button></p>
+<p id="state"></p>
+<table id="summary"></table>
+<h2>Turns</h2>
+<table id="turns"></table>
+<script type="module">
+  import { ModelStore, VISION, missingOnThisDevice } from "../seda-live/src/index.js";
+  import { IMAGE_TOKENS, LOAD } from "../seda-live/src/language-model.js";
+  import { Router } from "../seda-live/src/router.js";
+  import { Wllama } from "../seda-live/vendor/wllama/wllama.js";
+  import { MODELS_URL } from "../config.js";
+  import { conversation } from "./checkpoints.js";
+
+  const ORDER = [32, 4, 4, 32], KEY = "checkpoints", $ = (id) => document.getElementById(id);
+  const saved = () => JSON.parse(sessionStorage.getItem(KEY) ?? "null");
+  const median = (a) => { const x = a.filter((v) => v !== undefined).sort((p, q) => p - q); return x.length ? x[x.length >> 1] : NaN; };
+  const table = (id, rows) => { $(id).replaceChildren(...rows.map((r, i) => { const tr = document.createElement("tr"); for (const c of r) { const td = document.createElement(i ? "td" : "th"); td.textContent = typeof c === "number" ? Math.round(c) : c ?? ""; tr.append(td); } return tr; })); };
+
+  function show({ runs }) {
+    const sum = (r, k) => r.rows.reduce((a, x) => a + x[k], 0), mid = (r, k, from = 0) => median(r.rows.slice(from).map((x) => x[k]));
+    table("summary", [["checkpoints", "page MB", "tokens read ahead", "tokens read after the words", "Talker ms", "first answer ms", "first answer ms, turns 13 to 18", "same words as run 1"],
+      ...runs.map((r) => [r.checkpoints, r.bytes ? r.bytes / 1e6 : "not told", sum(r, "readAhead"), sum(r, "read"), mid(r, "talker"), mid(r, "answer"), mid(r, "answer", 12), `${r.rows.filter((x, i) => x.reply === runs[0].rows[i].reply && x.said === runs[0].rows[i].said).length} of ${r.rows.length}`])]);
+    table("turns", [["run", "checkpoints", "turn", "ahead ms", "read ahead", "Talker ms", "thinking ms", "answer ms", "read"], ...runs.flatMap((r, i) => r.rows.map((x) => [i + 1, r.checkpoints, x.turn, x.ahead, x.readAhead, x.talker, x.thinking, x.answer, x.read]))]);
+  }
+
+  async function drawing() {
+    const c = new OffscreenCanvas(960, 640), g = c.getContext("2d");
+    g.fillStyle = "#9cf"; g.fillRect(0, 0, 960, 640); g.fillStyle = "#1aa"; g.beginPath(); g.moveTo(380, 300); g.lineTo(480, 60); g.lineTo(580, 300); g.fill(); g.fillStyle = "#dca"; g.fillRect(330, 300, 300, 260);
+    return (await c.convertToBlob({ type: "image/jpeg" })).arrayBuffer();
+  }
+
+  async function run(state) {
+    const store = new ModelStore({ base: MODELS_URL, vision: state.vision }), missing = await missingOnThisDevice(store); if (missing) throw Error(`This browser lacks: ${missing}`);
+    if (!(await store.status()).complete) await store.download({ onProgress: ({ have, total }) => { $("state").textContent = `Download ${Math.floor((100 * have) / total)}%`; } });
+    const checkpoints = ORDER[state.runs.length], say = (x) => { $("state").textContent = `Run ${state.runs.length + 1} of ${ORDER.length}, ${checkpoints} checkpoints: ${x}`; }; say("loading");
+    const json = async (n) => JSON.parse(await (await store.file(n)).text()), config = await json("config.json");
+    const router = new Router(await (await store.file(config.router.weights)).arrayBuffer(), await json(config.router.config));
+    const wllama = new Wllama({ default: new URL("../seda-live/vendor/wllama/wllama.wasm", location.href).href }, { skipVersionCheck: true }); wllama.setCompat(null);
+    await wllama.loadModel([await store.file("gemma/gemma-4-e2b-it-Q4_K_M.gguf"), ...(state.vision ? [await store.file(Object.keys(VISION)[0])] : [])],
+      { ...LOAD, n_ctx_checkpoints: checkpoints, ...(state.vision ? { image_min_tokens: IMAGE_TOKENS, image_max_tokens: IMAGE_TOKENS } : {}), lora_adapters: [{ blob: await store.file(config.talker.adapter), scale: 1 }], lora_init_without_apply: true });
+    const rows = await conversation({ wllama, config, router, image: state.vision ? await drawing() : undefined, onTurn: (r) => say(`turn ${r.turn} of 18`) });
+    say("measuring memory, about a minute"); const bytes = (await performance.measureUserAgentSpecificMemory?.().catch(() => null))?.bytes;
+    state.runs.push({ checkpoints, rows, bytes }); sessionStorage.setItem(KEY, JSON.stringify(state)); show(state);
+    if (state.runs.length < ORDER.length) location.reload(); else $("state").textContent = "Done";
+  }
+
+  const go = (state) => { $("start").disabled = true; $("vision").checked = state.vision; run(state).catch((e) => { sessionStorage.removeItem(KEY); $("state").textContent = e.message; $("start").disabled = false; }); };
+  $("start").onclick = () => go({ vision: $("vision").checked, runs: [] });
+  const state = saved(); if (state) { show(state); if (state.runs.length < ORDER.length) go(state); }
+</script>
+</html>
