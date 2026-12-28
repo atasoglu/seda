@@ -3,7 +3,8 @@
 const END = 106, OPEN = "<|channel>", CLOSE = "<channel|>", SLOT = { talker: 0, reasoner: 1, smallTalk: 2 };   // 106: <turn|>
 const COMMON = { stream: true, top_k: 64, top_p: 0.95, min_p: 0, typical_p: 1, repeat_penalty: 1, presence_penalty: 0, frequency_penalty: 0, dry_multiplier: 0, xtc_probability: 0,
   samplers: ["top_k", "top_p", "temperature"], preserved_tokens: [OPEN, CLOSE], cache_prompt: true };
-export const LOAD = { n_ctx: 8192, n_parallel: 3, kv_unified: true, n_batch: 2048, n_ubatch: 512, cache_idle_slots: false };
+// n_ctx_checkpoints: copies of the sliding window per slot, up to 6 MB each, to continue from an earlier point of the prompt. The default is 32, but a turn needs only the last ones.
+export const LOAD = { n_ctx: 8192, n_parallel: 3, kv_unified: true, n_batch: 2048, n_ubatch: 512, n_ctx_checkpoints: 4, cache_idle_slots: false };
 const IMAGE_RULE = " Kullanıcı sana bir görüntü gösteriyor. Sorduğu şey görüntüde yoksa ya da okunmuyorsa bunu açıkça söyle, uydurma.";
 export const IMAGE_TOKENS = 280;
 const turn = (role, text, before = "") => `<|turn>${role}\n${before}${text.trim()}<turn|>\n`, chat = (history, mark = () => "") => history.map(([u, a, image]) => turn("user", u, mark(image)) + turn("model", a)).join("");
