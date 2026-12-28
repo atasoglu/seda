@@ -39,10 +39,18 @@ class FakeEngine:
     def __init__(self, scores):
         self.scores, self.both = scores, threading.Barrier(2, timeout=5)
 
+        self.read, self.heads = [], []
+
     def steps(self):
         return 0, 0
 
-    def generate(self, group, prompt, limit, *, on_scores=None, **options):
+    def prompt_tokens(self):
+        return 0, 0
+
+    def generate(self, group, prompt, limit, *, on_scores=None, keep=0, **options):
+        (self.heads if limit else self.read).append((group, prompt[:keep]))
+        if not limit:
+            return
         if "<|think|>" in prompt:
             self.both.wait()
             on_scores(self.scores)
@@ -102,6 +110,48 @@ def test_rule_answers_without_the_other_roles():
     events = list(model([0.0, 0.0, 1.0]).reply("Teşekkürler!"))
     assert events[0].info == {"by": "rule"}
     assert [e.text for e in events if e.kind == "answer"] == ["Rica ederim."]
+
+
+def test_prime_reads_what_reply_begins_with():
+    m, history = model([0.1, 0.1, 0.8]), [("Merhaba", "Merhaba.")] * 15
+    m.prime(history, instructions="Kısa konuş.")
+    list(m.reply("En yüksek dağ hangisi?", history, instructions="Kısa konuş."))
+    list(m.reply("Teşekkürler!", history))
+    assert len(m.engine.heads) == 3
+    assert sorted(m.engine.read) == sorted(m.engine.heads)
+    assert all(head.endswith("<|turn>user\n") for _, head in m.engine.heads)
+
+
+def test_the_conversation_is_read_while_the_user_speaks():
+    primed = threading.Event()
+    asked = {}
+
+    def prime(history, **options):
+        asked.update(history=history, **options)
+        primed.set()
+
+    assistant = SimpleNamespace(
+        model=SimpleNamespace(prime=prime),
+        config={
+            "vad": {"end_of_turn_silence_ms": 500, "prepare_after_silence_ms": 192}
+        },
+        recognizer=SimpleNamespace(stream=lambda: None),
+        vad=None,
+    )
+    seen = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sedalib.live.session.SpeechProbability", lambda path: None)
+        session = LiveSession(assistant, lambda name, **d: seen.append(name))
+    session.history, session.instructions = [("Merhaba", "Merhaba.")], "Kısa konuş."
+    session._on_start(interrupting=False, first=0.0)
+    assert primed.wait(5)
+    assert asked == {
+        "history": session.history,
+        "image": None,
+        "instructions": "Kısa konuş.",
+    }
+    session.close()
+    assert seen == ["listening"]
 
 
 def frames(detector, probabilities, busy=False):

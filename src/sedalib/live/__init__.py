@@ -7,6 +7,7 @@ import struct
 import threading
 import time
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +32,7 @@ _FILES = ["config.json", "router/*", _GEMMA, _ADAPTER]
 _END_OF_TURN = 106  # <turn|>
 _OPEN, _CLOSE = "<|channel>", "<channel|>"
 _STOP = ("<turn|>", "<eos>")
+_USER = "<|turn>user\n"
 _REASONER_HISTORY = 12
 
 
@@ -70,6 +72,11 @@ def _chat(history: Sequence[tuple], image=None, marker: str = "") -> str:
     )
 
 
+def _newest_image(history: Sequence[tuple], image=None):
+    past = [t[2] for t in history[-_REASONER_HISTORY:] if len(t) > 2 and t[2]]
+    return image or (past[-1] if past else None)
+
+
 class LiveModel:
     """Talker (adapter on), Reasoner (thinking) and Chat (small talk) on one set of weights.
 
@@ -92,9 +99,9 @@ class LiveModel:
         self.engine = Engine(
             Path(native or download_engine()), d / _GEMMA, d / _ADAPTER
         )
-        self._plain = self.engine.group(8192, 2)
+        self._plain = self.engine.group(8192, 2, kept=2)  # Reasoner, small talk
         self._talker = self.engine.group(
-            2048, 1, adapter=self.config["talker"]["adapter_scale"]
+            2048, 1, adapter=self.config["talker"]["adapter_scale"], kept=1
         )
         self.engine.start(
             self.router["layer_input"], _END_OF_TURN, head["weight"], head["bias"]
@@ -130,17 +137,15 @@ class LiveModel:
 
     def read_image(self, image: tuple[int, bytes]) -> None:
         """Encode an image ahead of the question about it. Raises when it cannot be opened."""
-        for _ in self.engine.generate(self._plain, self.marker, 1, image=image):
+        for _ in self.engine.generate(self._plain, self.marker, 0, image=image):
             pass
 
-    # --- prompts
+    # --- prompts, in two parts: up to the user's newest words, and from there on
     def _talker_prompt(self, history, text):
         c = self.config["talker"]
         return (
-            _turn("system", c["system_prompt"])
-            + _chat(history[-1:])
-            + _turn("user", text)
-            + "<|turn>knowledge\n<sil><turn|>\n<|turn>model\n"
+            _turn("system", c["system_prompt"]) + _chat(history[-1:]) + _USER,
+            f"{text.strip()}<turn|>\n<|turn>knowledge\n<sil><turn|>\n<|turn>model\n",
         )
 
     def _reasoner_prompt(self, history, text, instructions="", image=None, now=False):
@@ -151,9 +156,9 @@ class LiveModel:
         return (
             _turn("system", system, "<|think|>\n")
             + _chat(history[-_REASONER_HISTORY:], None if now else image, self.marker)
-            + _turn("user", text, self.marker if now else "")
-            + "<|turn>model\n"
-            + c["forced_prefix"]
+            + _USER
+            + (self.marker if now else ""),
+            f"{text.strip()}<turn|>\n<|turn>model\n{c['forced_prefix']}",
         )
 
     def _chat_prompt(self, history, text):
@@ -161,18 +166,48 @@ class LiveModel:
         return (
             _turn("system", c["system_prompt"])
             + _chat(history[-c["history_turns"] :])
-            + _turn("user", text)
-            + "<|turn>model\n"
+            + _USER,
+            f"{text.strip()}<turn|>\n<|turn>model\n",
         )
 
-    def _text(self, *args, **options) -> Iterator[str]:
+    def _text(self, group, prompt, limit, **options) -> Iterator[str]:
+        head, rest = prompt
         decode = codecs.getincrementaldecoder("utf-8")("ignore").decode
-        for piece in self.engine.generate(*args, **options):
+        for piece in self.engine.generate(
+            group, head + rest, limit, keep=len(head), **options
+        ):
             t = decode(piece)
             if t and t not in _STOP:
                 yield t
 
     # --- one turn
+    def prime(
+        self,
+        history: Sequence[tuple] = (),
+        *,
+        image: tuple[int, bytes] | None = None,
+        instructions: str = "",
+    ) -> None:
+        """Read all that comes before the user's next words, for example while they still speak them.
+
+        ``reply`` with the same arguments then has only the words themselves left to read. It gives the same answer
+        without this, later.
+        """
+        history, shown = list(history), _newest_image(history, image)
+        reasoner = self._reasoner_prompt(history, "", instructions, shown, bool(image))
+        work = [
+            (self._plain, reasoner, shown),
+            (self._talker, self._talker_prompt(history, ""), None),
+            (self._plain, self._chat_prompt(history, ""), None),
+        ]
+
+        def read(group, prompt, image):
+            for _ in self._text(group, (prompt[0], ""), 0, image=image):
+                pass
+
+        with ThreadPoolExecutor(len(work)) as pool:
+            list(pool.map(read, *zip(*work)))
+
     def reply(
         self,
         text: str,
@@ -192,7 +227,7 @@ class LiveModel:
         """
         began, history = time.perf_counter(), list(history)
         stop = stop or threading.Event()
-        steps = self.engine.steps()
+        before = self.engine.steps() + self.engine.prompt_tokens()
 
         def now():
             return time.perf_counter() - began
@@ -201,11 +236,10 @@ class LiveModel:
         if is_small_talk(text, previous):
             yield Event("route", "chat", now(), {"by": "rule"})
             yield from self._small_talk(history, text, now, stop)
-            yield self._done(now, steps, {})
+            yield self._done(now, before, {})
             return
 
-        past = [t[2] for t in history[-_REASONER_HISTORY:] if len(t) > 2 and t[2]]
-        shown = image or (past[-1] if past else None)
+        shown = _newest_image(history, image)
         events: queue.Queue = queue.Queue()
         drop = threading.Event()  # small talk after all, or the caller left
         marks: dict[str, float] = {}
@@ -287,16 +321,16 @@ class LiveModel:
                     if x.kind == "answer" and w and words(first)[: len(w)] == w:
                         continue  # the Talker has already said it
                     yield x
-            yield self._done(now, steps, marks)
+            yield self._done(now, before, marks)
         finally:
             drop.set()
 
-    def _done(self, now, steps, marks) -> Event:
-        a, b = self.engine.steps()
+    def _done(self, now, before, marks) -> Event:
+        names = "steps", "shared", "prompt_read", "prompt_reused"
+        after = self.engine.steps() + self.engine.prompt_tokens()
         info = {k: round(v, 3) for k, v in marks.items()}
-        return Event(
-            "done", "", now(), {**info, "steps": a - steps[0], "shared": b - steps[1]}
-        )
+        info |= {k: b - a for k, a, b in zip(names, before, after)}
+        return Event("done", "", now(), info)
 
     def _small_talk(self, history, text, now, stop) -> Iterator[Event]:
         c, rest = self.config["small_talk"], ""
@@ -370,9 +404,9 @@ class LiveModel:
         marks["thinking_tokens"] = state["n"]
         if state["open"] and state["n"] >= limit and not stopped():
             close()  # answer from what there is
-            for t in self._text(
-                self._plain, prompt + state["raw"] + "\n" + _CLOSE, 400, **options
-            ):
+            head, rest = prompt
+            rest += state["raw"] + "\n" + _CLOSE
+            for t in self._text(self._plain, (head, rest), 400, **options):
                 answer(t)
         if state["rest"].strip() and not stopped():
             put(state["rest"])

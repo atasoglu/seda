@@ -4,8 +4,8 @@ sedalib downloads these libraries for Windows and Linux (x86-64, glibc 2.27 or n
 
 | Library | What it is | Source | License |
 | --- | --- | --- | --- |
-| `llama`, `mtmd`, `ggml*` | [llama.cpp](https://github.com/ggml-org/llama.cpp) b1b770d with `llama.cpp.patch` (a LoRA scale per sequence) | llama.cpp | MIT |
-| `tb` | One Gemma, one context, shared batches | `tb.cpp` | Apache-2.0 |
+| `llama`, `mtmd`, `ggml*` | [llama.cpp](https://github.com/ggml-org/llama.cpp) b1b770d with `llama.cpp.patch` (a LoRA scale per sequence; cells of the sliding window that sequences share are used again once all of them have moved on) | llama.cpp | MIT |
+| `tb` | One Gemma, one context, shared batches, prompt cache | `tb.cpp` | Apache-2.0 |
 | `seda` | Speech recognition | `../web/native/seda.cpp` | Apache-2.0, encoder graph adapted from CrispASR (MIT) |
 | `ema` | Voice | `../web/native/ema.cpp` | Apache-2.0 |
 | `bicim` | Digits, punctuation and casing | `../web/native/formatter.cpp` | Apache-2.0 |
@@ -28,3 +28,14 @@ python native/pack.py build-cuda build-avx512 engine/win-x64  # or engine/linux-
 ```
 
 `engine/win-x64` is then the folder for `SEDA_LIVE_NATIVE`. The libraries that depend on the processor are in it twice, in `avx2` and `avx512`; sedalib picks one. `pack.py` also writes the checksums to `src/sedalib/live/engine.json`: raise `version` there when the libraries change, because a published version is never replaced. File names of the build machine end up in the libraries, so build in a neutral folder before you publish them.
+
+## Check
+
+`check/prompt_cache.py` compares the engine with and without its prompt cache: generated text, router scores and prompt tokens read. It needs no graphics card (build without `SEDA_CUDA`) and no download: `check/tiny_model.py` writes a small model with random weights that has Gemma's tokenizer and KV cache. Its text means nothing, but it changes when a prompt is read wrongly.
+
+```bash
+python native/check/tiny_model.py llama.cpp path/to/seda-live-v1/config.json tiny
+for x in turns fuzz long two small; do python native/check/prompt_cache.py tiny build/bin $x; done
+```
+
+`check/speed.py` times the text side of a turn with the real model.

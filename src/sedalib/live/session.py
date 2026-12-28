@@ -14,7 +14,7 @@ from ..hub import download
 from . import _FILES, DEFAULT_REPO_ID, LiveModel
 from .audio import SpeechRecognizer, Voice, WrittenForm
 from .detector import FRAME, SpeechProbability, TurnDetector
-from .engine import download_engine
+from .engine import EngineError, download_engine
 from .text import (
     is_not_speech,
     is_stop,
@@ -101,6 +101,7 @@ class LiveSession:
         self._probability = SpeechProbability(assistant.vad)
         self._ears = ThreadPoolExecutor(1)  # one after the other, in order
         self._control = ThreadPoolExecutor(1)
+        self._reader = ThreadPoolExecutor(1)
         self._stream = assistant.recognizer.stream()
         self._left = np.zeros(0, np.float32)
         self._peeking = self._interrupting = False
@@ -186,6 +187,7 @@ class LiveSession:
         self.new_chat()
         self._ears.shutdown(wait=False, cancel_futures=True)
         self._control.shutdown(wait=False, cancel_futures=True)
+        self._reader.shutdown(wait=False, cancel_futures=True)
 
     @property
     def busy(self) -> bool:
@@ -222,6 +224,17 @@ class LiveSession:
             self.turn.cancel()
             self.emit("interrupted", turn=self.turn.number)
         self.emit("listening")
+        self._work(self._reader, self._prime)
+
+    def _prime(self) -> None:
+        """While the user speaks, the model reads the conversation up to their words."""
+        history, _, image = self.context()
+        try:
+            self.a.model.prime(
+                history, image=self.image or image, instructions=self.instructions
+            )
+        except EngineError:
+            pass  # the answer meets the same problem and reports it
 
     def _on_speech(self, frames, voiced):
         self._work(self._ears, lambda: self._stream.feed(np.concatenate(frames)))

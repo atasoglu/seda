@@ -25,15 +25,16 @@ _FUNCTIONS = {
     "tg_lora": (_I, [_P, _S]),
     "tg_ses": (_I, [_P, _S, _I, _I]),
     "tg_isaret": (_S, [_P]),
-    "tg_baglam": (_P, [_P, _I, _I, _I, _I, _F]),
+    "tg_baglam": (_P, [_P, _I, _I, _I, _I, _F, _I]),
     "tg_baslik": (_I, [_P, _I, _I, _P, _P, _I]),
     "tg_hazir": (_I, [_P, _I]),
-    "tg_iste": (_P, [_P, _S, _P, _I, C.c_uint64, _I, _F, C.c_uint32, _I]),
+    "tg_iste": (_P, [_P, _S, _P, _I, C.c_uint64, _I, _F, C.c_uint32, _I, _I]),
     "tg_karar": (_I, [_P, _P, _I]),
     "tg_al": (_I, [_P, C.POINTER(_I), _I, _I]),
     "tg_birak": (None, [_P]),
     "tg_parca": (_I, [_P, _I, _P, _I]),
     "tg_sayac": (None, [_P, _LONG_P, _LONG_P]),
+    "tg_okunan": (None, [_P, _LONG_P, _LONG_P]),
     "tg_hata": (_S, []),
 }
 
@@ -155,10 +156,14 @@ class Engine:
         adapter: float = 0.0,
         batch: int = 512,
         threads: int = 4,
+        kept: int = 0,
     ):
-        """Sequences that share one adapter setting. All groups are opened before ``start``."""
+        """Sequences that share one adapter setting. All groups are opened before ``start``.
+
+        ``kept`` is how many heads of earlier prompts stay in memory (see ``generate``).
+        """
         g = self._lib.tg_baglam(
-            self._model, context, sequences, batch, threads, adapter
+            self._model, context, sequences, batch, threads, adapter, kept
         )
         self._check(g)
         return g
@@ -185,10 +190,15 @@ class Engine:
         stopped: Callable[[], bool] = lambda: False,
         on_scores: Callable[[list[float]], None] | None = None,
         image: tuple[int, bytes] | None = None,
+        keep: int = 0,
     ) -> Iterator[bytes]:
         """Stream the pieces of the generated tokens. The request joins the running batch at once.
 
         ``image`` is a number of its own and a JPEG or PNG; it is encoded once for each number.
+
+        A prompt that begins like one before it in the group is read only from where the two part. ``keep``: the first
+        characters of the prompt that later prompts will begin with; they stay in memory after the request. With a
+        ``limit`` of 0 the prompt is read and nothing is generated.
         """
         number, media = 0, np.zeros(0, np.float32)
         if image:
@@ -205,6 +215,7 @@ class Engine:
             temperature,
             seed,
             on_scores is not None,
+            len(prompt[:keep].encode()),
         )
         self._check(request)
         tokens, scores, piece = (_I * 64)(), (_F * 8)(), C.create_string_buffer(256)
@@ -227,4 +238,10 @@ class Engine:
         """Decoding steps so far, and how many of them served more than one sequence."""
         a, b = C.c_long(), C.c_long()
         self._lib.tg_sayac(self._model, C.byref(a), C.byref(b))
+        return a.value, b.value
+
+    def prompt_tokens(self) -> tuple[int, int]:
+        """Tokens of all prompts so far: how many were read, and how many were still in memory."""
+        a, b = C.c_long(), C.c_long()
+        self._lib.tg_okunan(self._model, C.byref(a), C.byref(b))
         return a.value, b.value
